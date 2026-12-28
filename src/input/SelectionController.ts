@@ -1,4 +1,5 @@
-import type { GridPos, PlayerId, TilePos, Unit } from '../core';
+import type { Building, GridPos, PlayerId, TilePos, Unit } from '../core';
+import type { BuildingType } from '../data/buildings';
 import { CAMERA_CONFIG, ISO_CONFIG, SELECTION_CONFIG } from '../data/config';
 import { UNIT_STATS } from '../data/units';
 import {
@@ -23,7 +24,16 @@ export interface SelectionControllerCallbacks {
   readonly isCameraPanning: () => boolean;
   readonly isSpaceHeld: () => boolean;
   readonly getUnits: () => readonly Unit[];
+  readonly getBuildingAtTile: (tx: number, ty: number) => Building | undefined;
   readonly onSelectionChange: (selectedIds: readonly number[]) => void;
+  readonly onSelectedBuildingChange: (buildingId: number | null) => void;
+  readonly onPlacementModeChange: (buildingType: BuildingType | null) => void;
+  readonly onPlaceBuilding: (
+    buildingType: BuildingType,
+    tile: TilePos,
+    queue: boolean,
+    unitIds: readonly number[]
+  ) => void;
   readonly onSelectionBoxChange: (box: SelectionBoxRect | null) => void;
   readonly onSelectTile: (tile: TilePos | null) => void;
   readonly onFocusWorldPos: (wx: number, wy: number) => void;
@@ -33,7 +43,14 @@ export interface SelectionControllerCallbacks {
     tile: TilePos | null,
     worldPos: WorldPos
   ) => void;
+  readonly onRightClickBuildingOrder: (
+    buildingId: number,
+    target: GridPos,
+    tile: TilePos | null,
+    worldPos: WorldPos
+  ) => void;
   readonly onIssueStop: (unitIds: readonly number[]) => void;
+  readonly onCommandHotkey: (code: string) => void;
 }
 
 function parseControlGroupDigit(code: string): number | null {
@@ -55,6 +72,8 @@ export class SelectionController {
 
   private readonly selectedIds = new Set<number>();
   private readonly controlGroups = new Map<number, number[]>();
+  private selectedBuildingId: number | null = null;
+  private placementBuildingType: BuildingType | null = null;
 
   private leftDown = false;
   private startSx = 0;
@@ -87,14 +106,53 @@ export class SelectionController {
     return this.selectedIds;
   }
 
+  getSelectedBuildingId(): number | null {
+    return this.selectedBuildingId;
+  }
+
+  getPlacementBuildingType(): BuildingType | null {
+    return this.placementBuildingType;
+  }
+
   getControlGroup(slot: number): readonly number[] {
     return this.controlGroups.get(slot) ?? [];
   }
 
+  startBuildPlacement(buildingType: BuildingType): void {
+    if (this.placementBuildingType !== buildingType) {
+      this.placementBuildingType = buildingType;
+      this.callbacks.onPlacementModeChange(buildingType);
+    }
+  }
+
+  cancelBuildPlacement(): void {
+    if (this.placementBuildingType !== null) {
+      this.placementBuildingType = null;
+      this.callbacks.onPlacementModeChange(null);
+    }
+  }
+
+  selectBuilding(buildingId: number | null): void {
+    if (buildingId !== null && this.selectedIds.size > 0) {
+      this.selectedIds.clear();
+      this.emitSelection();
+    }
+    this.cancelBuildPlacement();
+    if (this.selectedBuildingId !== buildingId) {
+      this.selectedBuildingId = buildingId;
+      this.callbacks.onSelectedBuildingChange(buildingId);
+    }
+  }
+
   clearSelection(): void {
+    this.cancelBuildPlacement();
     if (this.selectedIds.size > 0) {
       this.selectedIds.clear();
       this.emitSelection();
+    }
+    if (this.selectedBuildingId !== null) {
+      this.selectedBuildingId = null;
+      this.callbacks.onSelectedBuildingChange(null);
     }
   }
 
@@ -125,11 +183,13 @@ export class SelectionController {
   private readonly onCanvasPointerDown = (event: PointerEvent): void => {
     const pt = this.getCanvasPoint(event.clientX, event.clientY);
 
-    // Right-click: contextual order (gather resource, dropoff at TC, or move)
+    // Right-click: cancel build placement OR issue contextual unit/building order
     if (event.button === 2) {
-      if (this.selectedIds.size === 0) {
+      if (this.placementBuildingType !== null) {
+        this.cancelBuildPlacement();
         return;
       }
+
       const view = this.callbacks.getCameraView();
       const world = screenToWorld(pt.sx, pt.sy, view);
       const grid = worldToGrid(world.wx, world.wy, ISO_CONFIG);
@@ -139,16 +199,53 @@ export class SelectionController {
       };
       const tile = screenToTile(pt.sx, pt.sy, view, this.mapWidth, this.mapHeight, ISO_CONFIG);
       const markerWorld = gridToWorld(clampedGrid.x, clampedGrid.y, ISO_CONFIG);
-      this.callbacks.onRightClickOrder(
-        Array.from(this.selectedIds),
-        clampedGrid,
-        tile,
-        markerWorld
-      );
+
+      if (this.selectedIds.size > 0) {
+        this.callbacks.onRightClickOrder(
+          Array.from(this.selectedIds),
+          clampedGrid,
+          tile,
+          markerWorld
+        );
+        return;
+      }
+
+      if (this.selectedBuildingId !== null) {
+        this.callbacks.onRightClickBuildingOrder(
+          this.selectedBuildingId,
+          clampedGrid,
+          tile,
+          markerWorld
+        );
+      }
       return;
     }
 
-    // Left-click: start unit selection or drag box (unless Space-panning)
+    // Left-click while in build placement mode: place foundation (Shift keeps mode active for chaining)
+    if (
+      event.button === 0 &&
+      this.placementBuildingType !== null &&
+      !this.callbacks.isSpaceHeld() &&
+      !this.callbacks.isCameraPanning()
+    ) {
+      const view = this.callbacks.getCameraView();
+      const tile = screenToTile(pt.sx, pt.sy, view, this.mapWidth, this.mapHeight, ISO_CONFIG);
+      if (tile) {
+        const buildingType = this.placementBuildingType;
+        this.callbacks.onPlaceBuilding(
+          buildingType,
+          tile,
+          event.shiftKey,
+          Array.from(this.selectedIds)
+        );
+        if (!event.shiftKey) {
+          this.cancelBuildPlacement();
+        }
+      }
+      return;
+    }
+
+    // Left-click: start unit/building selection or drag box (unless Space-panning)
     if (event.button === 0 && !this.callbacks.isSpaceHeld() && !this.callbacks.isCameraPanning()) {
       this.leftDown = true;
       this.isDraggingBox = false;
@@ -234,12 +331,30 @@ export class SelectionController {
       return;
     }
 
+    if (event.code === 'Escape') {
+      if (this.placementBuildingType !== null) {
+        this.cancelBuildPlacement();
+      } else {
+        this.clearSelection();
+      }
+      return;
+    }
+
     if (event.code === 'KeyS') {
       if (this.selectedIds.size > 0) {
         this.callbacks.onIssueStop(Array.from(this.selectedIds));
       }
-    } else if (event.code === 'Escape') {
-      this.clearSelection();
+      return;
+    }
+
+    if (
+      event.code === 'KeyQ' ||
+      event.code === 'KeyW' ||
+      event.code === 'KeyE' ||
+      event.code === 'KeyR' ||
+      event.code === 'Delete'
+    ) {
+      this.callbacks.onCommandHotkey(event.code);
     }
   };
 
@@ -281,6 +396,12 @@ export class SelectionController {
       return;
     }
 
+    this.cancelBuildPlacement();
+    if (this.selectedBuildingId !== null) {
+      this.selectedBuildingId = null;
+      this.callbacks.onSelectedBuildingChange(null);
+    }
+
     this.selectedIds.clear();
     let sumX = 0;
     let sumY = 0;
@@ -317,6 +438,32 @@ export class SelectionController {
     return screen;
   }
 
+  private pickOwnBuilding(sx: number, sy: number, view: CameraView): Building | null {
+    const directTile = screenToTile(sx, sy, view, this.mapWidth, this.mapHeight, ISO_CONFIG);
+    if (directTile) {
+      const b = this.callbacks.getBuildingAtTile(directTile.tx, directTile.ty);
+      if (b && b.playerId === this.playerId) {
+        return b;
+      }
+    }
+    // Slight vertical roof-click fallback for tall 3D isometric structures
+    const roofTile = screenToTile(
+      sx,
+      sy + 18 * view.zoom,
+      view,
+      this.mapWidth,
+      this.mapHeight,
+      ISO_CONFIG
+    );
+    if (roofTile) {
+      const b = this.callbacks.getBuildingAtTile(roofTile.tx, roofTile.ty);
+      if (b && b.playerId === this.playerId && !b.walkable) {
+        return b;
+      }
+    }
+    return null;
+  }
+
   private handleSingleClick(sx: number, sy: number, shiftHeld: boolean): void {
     const view = this.callbacks.getCameraView();
     const units = this.callbacks.getUnits();
@@ -348,11 +495,33 @@ export class SelectionController {
 
     if (!bestUnit) {
       this.lastClickUnitId = null;
-      if (!shiftHeld && this.selectedIds.size > 0) {
-        this.selectedIds.clear();
-        this.emitSelection();
+
+      // Check for clicking an owned building
+      if (!shiftHeld) {
+        const clickedBuilding = this.pickOwnBuilding(sx, sy, view);
+        if (clickedBuilding) {
+          this.selectBuilding(clickedBuilding.id);
+          return;
+        }
+      }
+
+      if (!shiftHeld) {
+        if (this.selectedIds.size > 0) {
+          this.selectedIds.clear();
+          this.emitSelection();
+        }
+        if (this.selectedBuildingId !== null) {
+          this.selectedBuildingId = null;
+          this.callbacks.onSelectedBuildingChange(null);
+        }
       }
       return;
+    }
+
+    // Selecting unit(s) clears building selection
+    if (this.selectedBuildingId !== null) {
+      this.selectedBuildingId = null;
+      this.callbacks.onSelectedBuildingChange(null);
     }
 
     const now = performance.now();
@@ -421,6 +590,11 @@ export class SelectionController {
       if (feetInside || bodyInside) {
         this.selectedIds.add(unit.id);
       }
+    }
+
+    if (this.selectedIds.size > 0 && this.selectedBuildingId !== null) {
+      this.selectedBuildingId = null;
+      this.callbacks.onSelectedBuildingChange(null);
     }
 
     this.emitSelection();

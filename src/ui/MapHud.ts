@@ -1,4 +1,5 @@
-import type { Unit } from '../core';
+import type { Building, NotificationCode, PopulationInfo, Unit } from '../core';
+import { BUILDING_CONFIG } from '../data/buildings';
 import { SIMULATION_CONFIG } from '../data/config';
 import { DEFAULT_LOCALE, t, type Locale, type TranslationKey } from '../data/i18n';
 import { STARTING_RESOURCES, type ResourcePool } from '../data/resources';
@@ -20,7 +21,9 @@ export interface MapHudCallbacks {
 export class MapHud {
   private locale: Locale = DEFAULT_LOCALE;
   private resources: Readonly<ResourcePool> = STARTING_RESOURCES;
+  private population: PopulationInfo = { used: 3, cap: 5, maxCap: BUILDING_CONFIG.maxPopulation };
   private selectedUnits: readonly Unit[] = [];
+  private selectedBuilding: Building | null = null;
   private hoverInfo: HoverTileInfo = {
     tile: null,
     terrain: null,
@@ -32,6 +35,7 @@ export class MapHud {
   private gameSpeed: number = SIMULATION_CONFIG.defaultSpeed;
   private edgeScrollEnabled = false;
   private fullscreenActive = false;
+  private toastTimeoutId: number | null = null;
 
   private readonly woodLabelEl: HTMLElement | null;
   private readonly woodValueEl: HTMLElement | null;
@@ -41,6 +45,8 @@ export class MapHud {
   private readonly goldValueEl: HTMLElement | null;
   private readonly stoneLabelEl: HTMLElement | null;
   private readonly stoneValueEl: HTMLElement | null;
+  private readonly popLabelEl: HTMLElement | null;
+  private readonly popValueEl: HTMLElement | null;
 
   private readonly unitsLabelEl: HTMLElement | null;
   private readonly unitsValueEl: HTMLElement | null;
@@ -51,6 +57,7 @@ export class MapHud {
   private readonly speedLabelEl: HTMLElement | null;
   private readonly hintEl: HTMLElement | null;
   private readonly selectionBoxEl: HTMLElement | null;
+  private readonly toastEl: HTMLElement | null;
 
   private readonly localeButton: HTMLButtonElement | null;
   private readonly edgeScrollButton: HTMLButtonElement | null;
@@ -71,6 +78,8 @@ export class MapHud {
     this.goldValueEl = document.getElementById('res-gold-value');
     this.stoneLabelEl = document.getElementById('res-stone-label');
     this.stoneValueEl = document.getElementById('res-stone-value');
+    this.popLabelEl = document.getElementById('res-pop-label');
+    this.popValueEl = document.getElementById('res-pop-value');
 
     this.unitsLabelEl = document.getElementById('hud-units-label');
     this.unitsValueEl = document.getElementById('hud-units-value');
@@ -81,6 +90,7 @@ export class MapHud {
     this.speedLabelEl = document.getElementById('hud-speed-label');
     this.hintEl = document.getElementById('hud-controls-hint');
     this.selectionBoxEl = document.getElementById('selection-box');
+    this.toastEl = document.getElementById('hud-toast');
 
     this.localeButton = document.getElementById('locale-toggle') as HTMLButtonElement | null;
     this.edgeScrollButton = document.getElementById('edge-scroll-toggle') as HTMLButtonElement | null;
@@ -117,9 +127,37 @@ export class MapHud {
     this.renderResources();
   }
 
+  setPopulation(population: PopulationInfo): void {
+    this.population = population;
+    this.renderPopulation();
+  }
+
   setSelectedUnits(units: readonly Unit[]): void {
     this.selectedUnits = units;
-    this.renderSelectedUnits();
+    this.renderSelectionSummary();
+  }
+
+  setSelectedBuilding(building: Building | null): void {
+    this.selectedBuilding = building;
+    this.renderSelectionSummary();
+  }
+
+  showNotification(code: NotificationCode): void {
+    if (!this.toastEl) return;
+    const key = `notify_${code}` as TranslationKey;
+    this.toastEl.textContent = t(key, this.locale);
+    this.toastEl.dataset.visible = 'true';
+    this.toastEl.dataset.code = code;
+
+    if (this.toastTimeoutId !== null) {
+      window.clearTimeout(this.toastTimeoutId);
+    }
+    this.toastTimeoutId = window.setTimeout(() => {
+      if (this.toastEl) {
+        this.toastEl.dataset.visible = 'false';
+      }
+      this.toastTimeoutId = null;
+    }, 2800);
   }
 
   setSelectionBox(box: SelectionBoxRect | null): void {
@@ -161,6 +199,7 @@ export class MapHud {
     if (this.foodLabelEl) this.foodLabelEl.textContent = t('resource_food', this.locale);
     if (this.goldLabelEl) this.goldLabelEl.textContent = t('resource_gold', this.locale);
     if (this.stoneLabelEl) this.stoneLabelEl.textContent = t('resource_stone', this.locale);
+    if (this.popLabelEl) this.popLabelEl.textContent = t('populationLabel', this.locale);
 
     if (this.unitsLabelEl) this.unitsLabelEl.textContent = t('selectedUnitsLabel', this.locale);
     if (this.hoverLabelEl) this.hoverLabelEl.textContent = t('hoveredTileLabel', this.locale);
@@ -171,7 +210,8 @@ export class MapHud {
     if (this.resetCameraButton) this.resetCameraButton.textContent = t('resetCamera', this.locale);
 
     this.renderResources();
-    this.renderSelectedUnits();
+    this.renderPopulation();
+    this.renderSelectionSummary();
     this.renderHover();
     this.renderCamera();
     this.renderSpeed();
@@ -185,23 +225,36 @@ export class MapHud {
     if (this.stoneValueEl) this.stoneValueEl.textContent = String(this.resources.stone);
   }
 
-  private renderSelectedUnits(): void {
+  private renderPopulation(): void {
+    if (!this.popValueEl) return;
+    this.popValueEl.textContent = `${this.population.used}/${this.population.cap}`;
+    this.popValueEl.dataset.capped = String(this.population.used >= this.population.cap);
+  }
+
+  private renderSelectionSummary(): void {
     if (!this.unitsValueEl) return;
     const count = this.selectedUnits.length;
-    if (count === 0) {
-      this.unitsValueEl.textContent = t('noUnitsSelected', this.locale);
+    if (count > 0) {
+      const firstType = this.selectedUnits[0]!.type;
+      const sameType = this.selectedUnits.every((u) => u.type === firstType);
+      if (sameType) {
+        const unitLabel = t(`unit_${firstType}` as TranslationKey, this.locale);
+        this.unitsValueEl.textContent = count === 1 ? unitLabel : `${count} × ${unitLabel}`;
+        return;
+      }
+      this.unitsValueEl.textContent = t('unitsCount', this.locale, { count });
       return;
     }
 
-    const firstType = this.selectedUnits[0]!.type;
-    const sameType = this.selectedUnits.every((u) => u.type === firstType);
-    if (sameType) {
-      const unitLabel = t(`unit_${firstType}` as TranslationKey, this.locale);
-      this.unitsValueEl.textContent = count === 1 ? unitLabel : `${count} × ${unitLabel}`;
+    if (this.selectedBuilding) {
+      this.unitsValueEl.textContent = t(
+        `building_${this.selectedBuilding.type}` as TranslationKey,
+        this.locale
+      );
       return;
     }
 
-    this.unitsValueEl.textContent = t('unitsCount', this.locale, { count });
+    this.unitsValueEl.textContent = t('noUnitsSelected', this.locale);
   }
 
   private renderHover(): void {

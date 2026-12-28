@@ -1,3 +1,6 @@
+import type { BuildingType } from '../data/buildings';
+import type { UnitType } from '../data/units';
+
 export type PlayerId = 0 | 1;
 
 /** Continuous floating-point coordinates on the logical tile grid. */
@@ -12,6 +15,19 @@ export interface TilePos {
   readonly ty: number;
 }
 
+export type NotificationCode =
+  | 'insufficient_resources'
+  | 'population_capped'
+  | 'placement_blocked'
+  | 'queue_full'
+  | 'requires_age_2'
+  | 'farm_occupied';
+
+export interface GameNotification {
+  readonly playerId: PlayerId;
+  readonly code: NotificationCode;
+}
+
 /**
  * Unified command protocol shared by both human input and AI controller.
  */
@@ -21,11 +37,27 @@ export type Command =
   | { readonly type: 'stop'; readonly playerId: PlayerId; readonly unitIds: readonly number[] }
   | { readonly type: 'gather'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly resourceId: number }
   | { readonly type: 'dropoff'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly buildingId: number }
-  | { readonly type: 'build'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly buildingType: string; readonly tile: TilePos }
+  | {
+      readonly type: 'build';
+      readonly playerId: PlayerId;
+      readonly unitIds: readonly number[];
+      readonly buildingType: BuildingType;
+      readonly tile: TilePos;
+      /** When true (Shift-click placement), append to builders' construction queue instead of interrupting current build. */
+      readonly queue?: boolean;
+    }
+  | { readonly type: 'assistBuild'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly buildingId: number }
   | { readonly type: 'repair'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly buildingId: number }
+  | { readonly type: 'workFarm'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly buildingId: number }
   | { readonly type: 'cancelConstruction'; readonly playerId: PlayerId; readonly buildingId: number }
-  | { readonly type: 'train'; readonly playerId: PlayerId; readonly buildingId: number; readonly unitType: string }
+  | { readonly type: 'train'; readonly playerId: PlayerId; readonly buildingId: number; readonly unitType: UnitType }
   | { readonly type: 'cancelTrain'; readonly playerId: PlayerId; readonly buildingId: number; readonly queueIndex: number }
-  | { readonly type: 'setRallyPoint'; readonly playerId: PlayerId; readonly buildingId: number; readonly target: GridPos }
+  | {
+      readonly type: 'setRallyPoint';
+      readonly playerId: PlayerId;
+      readonly buildingId: number;
+      readonly target: GridPos;
+      readonly resourceId?: number | null;
+    }
   | { readonly type: 'advanceAge'; readonly playerId: PlayerId; readonly buildingId: number }
   | { readonly type: 'attack'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly targetId: number };

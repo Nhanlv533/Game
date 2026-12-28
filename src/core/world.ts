@@ -1,4 +1,4 @@
-import type { BuildingType } from '../data/buildings';
+import { BUILDING_CONFIG, BUILDING_STATS, type BuildingType } from '../data/buildings';
 import { MOVEMENT_CONFIG, SIMULATION_CONFIG } from '../data/config';
 import {
   createEmptyResourcePool,
@@ -11,9 +11,8 @@ import {
   type ResourcePool,
   type ResourceType,
 } from '../data/resources';
-import { STAGE2_INITIAL_ARMY, type UnitType } from '../data/units';
+import { STAGE2_INITIAL_ARMY, UNIT_STATS, type ResourceCost, type UnitType } from '../data/units';
 import {
-  buildingContainsTile,
   createBuilding,
   distanceToBuildingAABB,
   getBuildingCenter,
@@ -31,15 +30,37 @@ import {
   type ResourceNode,
 } from './resource';
 import { SeededRng } from './rng';
-import type { Command, GridPos, PlayerId, TilePos } from './types';
+import type {
+  Command,
+  GameNotification,
+  GridPos,
+  NotificationCode,
+  PlayerId,
+  TilePos,
+} from './types';
 import { createUnit, type Unit, type UnitState } from './unit';
+
+type WalkingUnitState =
+  | 'moving'
+  | 'moving_to_resource'
+  | 'returning_resource'
+  | 'moving_to_build'
+  | 'moving_to_repair'
+  | 'moving_to_farm';
 
 function clampFloat(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
 function isWalkingState(state: UnitState): boolean {
-  return state === 'moving' || state === 'moving_to_resource' || state === 'returning_resource';
+  return (
+    state === 'moving' ||
+    state === 'moving_to_resource' ||
+    state === 'returning_resource' ||
+    state === 'moving_to_build' ||
+    state === 'moving_to_repair' ||
+    state === 'moving_to_farm'
+  );
 }
 
 export interface InitialMatchOptions {
@@ -47,11 +68,24 @@ export interface InitialMatchOptions {
   readonly player1Villagers?: number;
 }
 
+export interface PopulationInfo {
+  readonly used: number;
+  readonly cap: number;
+  readonly maxCap: number;
+}
+
+export interface PlacementCheckResult {
+  readonly valid: boolean;
+  readonly reason?: NotificationCode;
+}
+
 export interface ResourceAccounting {
   readonly inStockpiles: ResourcePool;
   readonly carriedByUnits: ResourcePool;
   readonly remainingInNodes: ResourcePool;
   readonly discarded: ResourcePool;
+  readonly spent: ResourcePool;
+  readonly farmGenerated: ResourcePool;
   readonly grandTotal: ResourcePool;
 }
 
@@ -63,16 +97,24 @@ export class GameWorld {
   private readonly unitById = new Map<number, Unit>();
   private readonly buildings: Building[] = [];
   private readonly buildingById = new Map<number, Building>();
+  private readonly buildingByTile = new Map<number, Building>();
   private readonly resources: ResourceNode[] = [];
   private readonly resourceById = new Map<number, ResourceNode>();
   private readonly resourceByTile = new Map<number, ResourceNode>();
   private readonly commandQueue: Command[] = [];
+  private readonly notifications: GameNotification[] = [];
 
   private readonly playerResources: Record<PlayerId, ResourcePool> = {
     0: createResourcePool(STARTING_RESOURCES),
     1: createResourcePool(STARTING_RESOURCES),
   };
+  private readonly playerAge: Record<PlayerId, 1 | 2> = {
+    0: 1,
+    1: 1,
+  };
   private readonly discardedResources: ResourcePool = createEmptyResourcePool();
+  private readonly spentResources: ResourcePool = createEmptyResourcePool();
+  private readonly farmGeneratedResources: ResourcePool = createEmptyResourcePool();
 
   private nextUnitId = 1;
   private nextBuildingId = 1;
@@ -105,12 +147,10 @@ export class GameWorld {
   }
 
   getBuildingAtTile(tx: number, ty: number): Building | undefined {
-    for (const b of this.buildings) {
-      if (buildingContainsTile(b, tx, ty)) {
-        return b;
-      }
+    if (!this.map.inBounds(tx, ty)) {
+      return undefined;
     }
-    return undefined;
+    return this.buildingByTile.get(ty * this.map.width + tx);
   }
 
   getResources(): readonly ResourceNode[] {
@@ -132,19 +172,175 @@ export class GameWorld {
     return this.playerResources[playerId];
   }
 
+  setPlayerResources(playerId: PlayerId, pool: ResourceCost): void {
+    this.playerResources[playerId] = createResourcePool(pool);
+  }
+
+  getPlayerAge(playerId: PlayerId): 1 | 2 {
+    return this.playerAge[playerId];
+  }
+
+  setPlayerAge(playerId: PlayerId, age: 1 | 2): void {
+    this.playerAge[playerId] = age;
+  }
+
+  getPopulation(playerId: PlayerId): PopulationInfo {
+    let used = 0;
+    for (const u of this.units) {
+      if (u.playerId === playerId) {
+        used += 1;
+      }
+    }
+
+    let rawCap = 0;
+    for (const b of this.buildings) {
+      if (b.playerId === playerId && b.isComplete) {
+        rawCap += BUILDING_STATS[b.type].populationBonus;
+      }
+    }
+
+    return {
+      used,
+      cap: Math.min(BUILDING_CONFIG.maxPopulation, rawCap),
+      maxCap: BUILDING_CONFIG.maxPopulation,
+    };
+  }
+
+  drainNotifications(playerId?: PlayerId): GameNotification[] {
+    if (playerId === undefined) {
+      return this.notifications.splice(0, this.notifications.length);
+    }
+    const matched: GameNotification[] = [];
+    const remaining: GameNotification[] = [];
+    for (const n of this.notifications) {
+      if (n.playerId === playerId) {
+        matched.push(n);
+      } else {
+        remaining.push(n);
+      }
+    }
+    this.notifications.length = 0;
+    this.notifications.push(...remaining);
+    return matched;
+  }
+
+  private emitNotification(playerId: PlayerId, code: NotificationCode): void {
+    this.notifications.push({ playerId, code });
+  }
+
+  hasResources(playerId: PlayerId, cost: ResourceCost): boolean {
+    const pool = this.playerResources[playerId];
+    return (
+      pool.wood >= cost.wood &&
+      pool.food >= cost.food &&
+      pool.gold >= cost.gold &&
+      pool.stone >= cost.stone
+    );
+  }
+
+  private deductResources(playerId: PlayerId, cost: ResourceCost): void {
+    const pool = this.playerResources[playerId];
+    for (const type of RESOURCE_TYPES) {
+      const amt = cost[type];
+      if (amt > 0) {
+        pool[type] -= amt;
+        this.spentResources[type] += amt;
+      }
+    }
+  }
+
+  private refundResources(playerId: PlayerId, refund: ResourceCost): void {
+    const pool = this.playerResources[playerId];
+    for (const type of RESOURCE_TYPES) {
+      const amt = refund[type];
+      if (amt > 0) {
+        pool[type] += amt;
+        this.spentResources[type] -= amt;
+      }
+    }
+  }
+
+  /**
+   * Pure geometric & occupancy check for whether a building footprint can be placed at (tx, ty).
+   * Rejects out-of-bounds, non-grass terrain, any existing building (including walkable farms),
+   * any resource node, or any unit standing inside the footprint (for non-walkable buildings).
+   */
+  canPlaceBuildingAt(buildingType: BuildingType, tx: number, ty: number): boolean {
+    const stats = BUILDING_STATS[buildingType];
+    if (!Number.isInteger(tx) || !Number.isInteger(ty)) {
+      return false;
+    }
+
+    for (let dy = 0; dy < stats.height; dy += 1) {
+      for (let dx = 0; dx < stats.width; dx += 1) {
+        const x = tx + dx;
+        const y = ty + dy;
+        if (!this.map.inBounds(x, y)) {
+          return false;
+        }
+        if (this.map.getTile(x, y) !== 'grass') {
+          return false;
+        }
+        const key = y * this.map.width + x;
+        if (this.buildingByTile.has(key) || this.resourceByTile.has(key)) {
+          return false;
+        }
+        if (!this.map.isPassable(x, y)) {
+          return false;
+        }
+      }
+    }
+
+    if (!stats.walkable) {
+      for (const u of this.units) {
+        const ux = Math.floor(u.x);
+        const uy = Math.floor(u.y);
+        if (ux >= tx && ux < tx + stats.width && uy >= ty && uy < ty + stats.height) {
+          return false;
+        }
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Full placement validation including Age requirement, tile/entity blocking, and resource cost.
+   */
+  canPlaceBuilding(
+    playerId: PlayerId,
+    buildingType: BuildingType,
+    tx: number,
+    ty: number
+  ): PlacementCheckResult {
+    const stats = BUILDING_STATS[buildingType];
+    if (this.playerAge[playerId] < stats.requiredAge) {
+      return { valid: false, reason: 'requires_age_2' };
+    }
+    if (!this.canPlaceBuildingAt(buildingType, tx, ty)) {
+      return { valid: false, reason: 'placement_blocked' };
+    }
+    if (!this.hasResources(playerId, stats.cost)) {
+      return { valid: false, reason: 'insufficient_resources' };
+    }
+    return { valid: true };
+  }
+
   getDiscardedResources(): Readonly<ResourcePool> {
     return this.discardedResources;
   }
 
   /**
    * Computes exact integer conservation totals across stockpiles, villager cargo,
-   * live resource nodes, and discarded cargo.
+   * live resource nodes, discarded cargo, net spent resources, and farm-generated food.
    */
   getResourceAccounting(): ResourceAccounting {
     const inStockpiles = createEmptyResourcePool();
     const carriedByUnits = createEmptyResourcePool();
     const remainingInNodes = createEmptyResourcePool();
     const discarded = createResourcePool(this.discardedResources);
+    const spent = createResourcePool(this.spentResources);
+    const farmGenerated = createResourcePool(this.farmGeneratedResources);
     const grandTotal = createEmptyResourcePool();
 
     for (const type of RESOURCE_TYPES) {
@@ -163,7 +359,12 @@ export class GameWorld {
 
     for (const type of RESOURCE_TYPES) {
       grandTotal[type] =
-        inStockpiles[type] + carriedByUnits[type] + remainingInNodes[type] + discarded[type];
+        inStockpiles[type] +
+        carriedByUnits[type] +
+        remainingInNodes[type] +
+        discarded[type] +
+        spent[type] -
+        farmGenerated[type];
     }
 
     return {
@@ -171,6 +372,8 @@ export class GameWorld {
       carriedByUnits,
       remainingInNodes,
       discarded,
+      spent,
+      farmGenerated,
       grandTotal,
     };
   }
@@ -186,20 +389,73 @@ export class GameWorld {
     return unit;
   }
 
-  addBuilding(playerId: PlayerId, type: BuildingType, tx: number, ty: number): Building {
-    const building = createBuilding(this.nextBuildingId++, playerId, type, tx, ty);
+  addBuilding(
+    playerId: PlayerId,
+    type: BuildingType,
+    tx: number,
+    ty: number,
+    isComplete: boolean = true
+  ): Building {
+    const building = createBuilding(this.nextBuildingId++, playerId, type, tx, ty, isComplete);
     this.buildings.push(building);
     this.buildingById.set(building.id, building);
 
+    for (let dy = 0; dy < building.height; dy += 1) {
+      for (let dx = 0; dx < building.width; dx += 1) {
+        const bx = tx + dx;
+        const by = ty + dy;
+        if (this.map.inBounds(bx, by)) {
+          this.buildingByTile.set(by * this.map.width + bx, building);
+        }
+        if (!building.walkable) {
+          this.map.setTileBlocked(bx, by, true);
+        }
+      }
+    }
+
+    // Nudge any edge-clipping units cleanly outside a newly blocked footprint
     if (!building.walkable) {
-      for (let dy = 0; dy < building.height; dy += 1) {
-        for (let dx = 0; dx < building.width; dx += 1) {
-          this.map.setTileBlocked(tx + dx, ty + dy, true);
+      for (const u of this.units) {
+        if (distanceToBuildingAABB(u.x, u.y, building) < u.radius + 0.05) {
+          this.resolveTerrainCollisions(u);
         }
       }
     }
 
     return building;
+  }
+
+  private removeBuilding(building: Building): void {
+    const idx = this.buildings.indexOf(building);
+    if (idx !== -1) {
+      this.buildings.splice(idx, 1);
+    }
+    this.buildingById.delete(building.id);
+
+    for (let dy = 0; dy < building.height; dy += 1) {
+      for (let dx = 0; dx < building.width; dx += 1) {
+        const bx = building.tx + dx;
+        const by = building.ty + dy;
+        if (this.map.inBounds(bx, by)) {
+          this.buildingByTile.delete(by * this.map.width + bx);
+        }
+        if (!building.walkable) {
+          this.map.setTileBlocked(bx, by, false);
+        }
+      }
+    }
+
+    for (const u of this.units) {
+      if (u.queuedBuildIds.length > 0) {
+        u.queuedBuildIds = u.queuedBuildIds.filter((id) => id !== building.id);
+      }
+      if (u.targetDropoffId === building.id) {
+        u.targetDropoffId = null;
+      }
+      if (u.targetBuildingId === building.id) {
+        u.targetBuildingId = null;
+      }
+    }
   }
 
   addResourceNode(
@@ -212,7 +468,7 @@ export class GameWorld {
       return null;
     }
     const key = ty * this.map.width + tx;
-    if (this.resourceByTile.has(key)) {
+    if (this.resourceByTile.has(key) || this.buildingByTile.has(key)) {
       return null;
     }
     if (this.map.getTile(tx, ty) === 'forest') {
@@ -243,14 +499,18 @@ export class GameWorld {
 
     this.playerResources[0] = createResourcePool(STARTING_RESOURCES);
     this.playerResources[1] = createResourcePool(STARTING_RESOURCES);
-    this.discardedResources.wood = 0;
-    this.discardedResources.food = 0;
-    this.discardedResources.gold = 0;
-    this.discardedResources.stone = 0;
+    this.playerAge[0] = 1;
+    this.playerAge[1] = 1;
+    for (const type of RESOURCE_TYPES) {
+      this.discardedResources[type] = 0;
+      this.spentResources[type] = 0;
+      this.farmGeneratedResources[type] = 0;
+    }
+    this.notifications.length = 0;
 
     // 1. Place symmetric 3x3 Town Centers centered on spawns[0] and spawns[1]
-    const tc0 = this.addBuilding(0, 'town_center', this.map.spawns[0].tx - 1, this.map.spawns[0].ty - 1);
-    const tc1 = this.addBuilding(1, 'town_center', this.map.spawns[1].tx - 1, this.map.spawns[1].ty - 1);
+    const tc0 = this.addBuilding(0, 'town_center', this.map.spawns[0].tx - 1, this.map.spawns[0].ty - 1, true);
+    const tc1 = this.addBuilding(1, 'town_center', this.map.spawns[1].tx - 1, this.map.spawns[1].ty - 1, true);
     const tc0Center = getBuildingCenter(tc0);
     const tc1Center = getBuildingCenter(tc1);
 
@@ -361,7 +621,9 @@ export class GameWorld {
     this.tick += 1;
 
     this.processCommands();
+    this.updateConstructionAndRepair(dtSec);
     this.updateEconomyStates(dtSec);
+    this.updateTrainingQueues(dtSec);
     this.updateUnits(dtSec);
   }
 
@@ -401,6 +663,41 @@ export class GameWorld {
         case 'dropoff':
           this.handleDropoffCommand(cmd.playerId, cmd.unitIds, cmd.buildingId);
           break;
+        case 'build':
+          this.handleBuildCommand(
+            cmd.playerId,
+            cmd.unitIds,
+            cmd.buildingType,
+            cmd.tile,
+            cmd.queue === true
+          );
+          break;
+        case 'assistBuild':
+          this.handleAssistBuildCommand(cmd.playerId, cmd.unitIds, cmd.buildingId);
+          break;
+        case 'repair':
+          this.handleRepairCommand(cmd.playerId, cmd.unitIds, cmd.buildingId);
+          break;
+        case 'workFarm':
+          this.handleWorkFarmCommand(cmd.playerId, cmd.unitIds, cmd.buildingId);
+          break;
+        case 'cancelConstruction':
+          this.handleCancelConstructionCommand(cmd.playerId, cmd.buildingId);
+          break;
+        case 'train':
+          this.handleTrainCommand(cmd.playerId, cmd.buildingId, cmd.unitType);
+          break;
+        case 'cancelTrain':
+          this.handleCancelTrainCommand(cmd.playerId, cmd.buildingId, cmd.queueIndex);
+          break;
+        case 'setRallyPoint':
+          this.handleSetRallyPointCommand(
+            cmd.playerId,
+            cmd.buildingId,
+            cmd.target,
+            cmd.resourceId ?? null
+          );
+          break;
         default:
           break;
       }
@@ -437,13 +734,30 @@ export class GameWorld {
     return occupied;
   }
 
+  private releaseFarmAssignment(unit: Unit): void {
+    if (unit.targetBuildingId === null) {
+      return;
+    }
+    const b = this.buildingById.get(unit.targetBuildingId);
+    if (b && b.type === 'farm' && b.assignedFarmerId === unit.id) {
+      b.assignedFarmerId = null;
+    }
+  }
+
   private clearGatherIntent(unit: Unit): void {
     unit.targetResourceId = null;
     unit.targetDropoffId = null;
     unit.resumeGatherAfterDropoff = false;
     unit.gatherProgress = 0;
     unit.waitPollTicks = 0;
-    // IMPORTANT: Keep carryType and carryAmount intact when interrupted by move/stop!
+    // IMPORTANT: Keep carryType and carryAmount intact when interrupted!
+  }
+
+  private clearWorkIntent(unit: Unit): void {
+    this.clearGatherIntent(unit);
+    this.releaseFarmAssignment(unit);
+    unit.targetBuildingId = null;
+    unit.queuedBuildIds = [];
   }
 
   private handleMoveCommand(
@@ -492,7 +806,7 @@ export class GameWorld {
     for (let i = 0; i < sortedUnits.length; i += 1) {
       const unit = sortedUnits[i]!;
       const slot = slots[Math.min(i, slots.length - 1)]!;
-      this.clearGatherIntent(unit);
+      this.clearWorkIntent(unit);
       this.assignUnitPath(unit, slot, 'moving', true);
     }
   }
@@ -500,7 +814,7 @@ export class GameWorld {
   private handleStopCommand(playerId: PlayerId, unitIds: readonly number[]): void {
     const owned = this.collectOwnedUnits(playerId, unitIds);
     for (const unit of owned) {
-      this.clearGatherIntent(unit);
+      this.clearWorkIntent(unit);
       this.stopUnit(unit);
     }
   }
@@ -533,6 +847,7 @@ export class GameWorld {
     const claimedTiles = this.collectResourceOccupiedTiles(node.id, new Set(villagers.map((v) => v.id)));
 
     for (const unit of villagers) {
+      this.clearWorkIntent(unit);
       unit.targetResourceId = node.id;
       unit.lastResourceType = node.type;
       unit.lastResourcePos = nodeCenter;
@@ -561,16 +876,713 @@ export class GameWorld {
     buildingId: number
   ): void {
     const building = this.buildingById.get(buildingId);
-    if (!building || building.playerId !== playerId || !building.isDropoff) {
+    if (!building || building.playerId !== playerId || !building.isDropoff || !building.isComplete) {
       return;
     }
 
     const owned = this.collectOwnedUnits(playerId, unitIds);
     const carriers = owned.filter((u) => u.type === 'villager' && u.carryAmount > 0);
     for (const unit of carriers) {
-      unit.targetResourceId = null;
-      // Manual right-click on Town Center drops off and becomes idle (does not auto-resume)
+      this.clearWorkIntent(unit);
+      // Manual right-click on dropoff building drops off and becomes idle (does not auto-resume)
       this.startReturningToSpecificBuilding(unit, building, false);
+    }
+  }
+
+  private handleBuildCommand(
+    playerId: PlayerId,
+    unitIds: readonly number[],
+    buildingType: BuildingType,
+    tile: TilePos,
+    queue: boolean
+  ): void {
+    const owned = this.collectOwnedUnits(playerId, unitIds);
+    const villagers = owned.filter((u) => u.type === 'villager');
+    if (villagers.length === 0) {
+      return;
+    }
+
+    const check = this.canPlaceBuilding(playerId, buildingType, tile.tx, tile.ty);
+    if (!check.valid) {
+      if (check.reason) {
+        this.emitNotification(playerId, check.reason);
+      }
+      return;
+    }
+
+    const stats = BUILDING_STATS[buildingType];
+    this.deductResources(playerId, stats.cost);
+    const foundation = this.addBuilding(playerId, buildingType, tile.tx, tile.ty, false);
+
+    const center = getBuildingCenter(foundation);
+    villagers.sort((a, b) => {
+      const da = (a.x - center.x) ** 2 + (a.y - center.y) ** 2;
+      const db = (b.x - center.x) ** 2 + (b.y - center.y) ** 2;
+      if (da !== db) return da - db;
+      return a.id - b.id;
+    });
+
+    const claimedTiles = new Set<number>();
+    for (const unit of villagers) {
+      const alreadyBuilding =
+        (unit.state === 'moving_to_build' || unit.state === 'building') &&
+        unit.targetBuildingId !== null &&
+        this.buildingById.has(unit.targetBuildingId);
+
+      if (queue && alreadyBuilding) {
+        unit.queuedBuildIds.push(foundation.id);
+        continue;
+      }
+
+      this.clearWorkIntent(unit);
+      unit.targetBuildingId = foundation.id;
+      const assigned = this.assignBuildApproach(unit, foundation, 'moving_to_build', claimedTiles);
+      if (assigned) {
+        claimedTiles.add(assigned.ty * this.map.width + assigned.tx);
+      }
+    }
+  }
+
+  private handleAssistBuildCommand(
+    playerId: PlayerId,
+    unitIds: readonly number[],
+    buildingId: number
+  ): void {
+    const building = this.buildingById.get(buildingId);
+    if (!building || building.playerId !== playerId || building.isComplete) {
+      return;
+    }
+
+    const owned = this.collectOwnedUnits(playerId, unitIds);
+    const villagers = owned.filter((u) => u.type === 'villager');
+    if (villagers.length === 0) {
+      return;
+    }
+
+    const center = getBuildingCenter(building);
+    villagers.sort((a, b) => {
+      const da = (a.x - center.x) ** 2 + (a.y - center.y) ** 2;
+      const db = (b.x - center.x) ** 2 + (b.y - center.y) ** 2;
+      if (da !== db) return da - db;
+      return a.id - b.id;
+    });
+
+    const claimedTiles = this.collectBuildingWorkerTiles(
+      building.id,
+      new Set(villagers.map((v) => v.id))
+    );
+    for (const unit of villagers) {
+      this.clearWorkIntent(unit);
+      unit.targetBuildingId = building.id;
+      const assigned = this.assignBuildApproach(unit, building, 'moving_to_build', claimedTiles);
+      if (assigned) {
+        claimedTiles.add(assigned.ty * this.map.width + assigned.tx);
+      }
+    }
+  }
+
+  private handleRepairCommand(
+    playerId: PlayerId,
+    unitIds: readonly number[],
+    buildingId: number
+  ): void {
+    const building = this.buildingById.get(buildingId);
+    if (
+      !building ||
+      building.playerId !== playerId ||
+      !building.isComplete ||
+      building.hp >= building.maxHp
+    ) {
+      return;
+    }
+
+    const owned = this.collectOwnedUnits(playerId, unitIds);
+    const villagers = owned.filter((u) => u.type === 'villager');
+    if (villagers.length === 0) {
+      return;
+    }
+
+    const center = getBuildingCenter(building);
+    villagers.sort((a, b) => {
+      const da = (a.x - center.x) ** 2 + (a.y - center.y) ** 2;
+      const db = (b.x - center.x) ** 2 + (b.y - center.y) ** 2;
+      if (da !== db) return da - db;
+      return a.id - b.id;
+    });
+
+    const claimedTiles = this.collectBuildingWorkerTiles(
+      building.id,
+      new Set(villagers.map((v) => v.id))
+    );
+    for (const unit of villagers) {
+      this.clearWorkIntent(unit);
+      unit.targetBuildingId = building.id;
+      const assigned = this.assignBuildApproach(unit, building, 'moving_to_repair', claimedTiles);
+      if (assigned) {
+        claimedTiles.add(assigned.ty * this.map.width + assigned.tx);
+      }
+    }
+  }
+
+  private handleWorkFarmCommand(
+    playerId: PlayerId,
+    unitIds: readonly number[],
+    buildingId: number
+  ): void {
+    const farm = this.buildingById.get(buildingId);
+    if (
+      !farm ||
+      farm.playerId !== playerId ||
+      farm.type !== 'farm' ||
+      !farm.isComplete ||
+      farm.farmFoodRemaining <= 0
+    ) {
+      return;
+    }
+
+    const owned = this.collectOwnedUnits(playerId, unitIds);
+    const villagers = owned.filter((u) => u.type === 'villager');
+    if (villagers.length === 0) {
+      return;
+    }
+
+    // Revalidate any previously assigned farmer on this farm
+    if (farm.assignedFarmerId !== null) {
+      const current = this.unitById.get(farm.assignedFarmerId);
+      const stillAssigned =
+        current !== undefined &&
+        current.targetBuildingId === farm.id &&
+        (current.state === 'moving_to_farm' ||
+          current.state === 'farming' ||
+          current.state === 'returning_resource');
+      if (!stillAssigned) {
+        farm.assignedFarmerId = null;
+      }
+    }
+
+    if (farm.assignedFarmerId !== null) {
+      const alreadyAssignedInSelection = villagers.find((v) => v.id === farm.assignedFarmerId);
+      if (!alreadyAssignedInSelection) {
+        this.emitNotification(playerId, 'farm_occupied');
+        return;
+      }
+      this.assignFarmWork(alreadyAssignedInSelection, farm);
+      return;
+    }
+
+    const center = getBuildingCenter(farm);
+    villagers.sort((a, b) => {
+      const da = (a.x - center.x) ** 2 + (a.y - center.y) ** 2;
+      const db = (b.x - center.x) ** 2 + (b.y - center.y) ** 2;
+      if (da !== db) return da - db;
+      return a.id - b.id;
+    });
+
+    const farmer = villagers[0]!;
+    this.assignFarmWork(farmer, farm);
+  }
+
+  private assignFarmWork(unit: Unit, farm: Building): void {
+    this.clearWorkIntent(unit);
+    unit.targetBuildingId = farm.id;
+    farm.assignedFarmerId = unit.id;
+    unit.resumeGatherAfterDropoff = true;
+    unit.lastResourceType = 'food';
+    unit.lastResourcePos = getBuildingCenter(farm);
+
+    const cap = RESOURCE_STATS.food.carryCapacity;
+    if (unit.carryType === 'food' && unit.carryAmount >= cap) {
+      this.startReturningResource(unit, true);
+      return;
+    }
+
+    if (distanceToBuildingAABB(unit.x, unit.y, farm) <= 0.1) {
+      unit.state = 'farming';
+      unit.vx = 0;
+      unit.vy = 0;
+      unit.path = [];
+      unit.pathIndex = 0;
+      unit.goal = null;
+      unit.noProgressTicks = 0;
+      unit.repathAttempts = 0;
+      return;
+    }
+
+    const center = getBuildingCenter(farm);
+    if (!this.assignUnitPath(unit, center, 'moving_to_farm', true)) {
+      farm.assignedFarmerId = null;
+      unit.targetBuildingId = null;
+      this.stopUnit(unit);
+    }
+  }
+
+  private handleCancelConstructionCommand(playerId: PlayerId, buildingId: number): void {
+    const building = this.buildingById.get(buildingId);
+    if (!building || building.playerId !== playerId || building.isComplete) {
+      return;
+    }
+
+    const stats = BUILDING_STATS[building.type];
+    const remainingRatio = Math.max(0, 1 - building.buildProgress);
+    const refund: ResourcePool = {
+      wood: Math.floor(stats.cost.wood * remainingRatio),
+      food: Math.floor(stats.cost.food * remainingRatio),
+      gold: Math.floor(stats.cost.gold * remainingRatio),
+      stone: Math.floor(stats.cost.stone * remainingRatio),
+    };
+    this.refundResources(playerId, refund);
+
+    const affectedBuilders: Unit[] = [];
+    for (const u of this.units) {
+      if (
+        u.targetBuildingId === building.id &&
+        (u.state === 'moving_to_build' || u.state === 'building')
+      ) {
+        affectedBuilders.push(u);
+      }
+    }
+
+    this.removeBuilding(building);
+
+    for (const builder of affectedBuilders) {
+      this.advanceToNextQueuedBuild(builder);
+    }
+  }
+
+  private handleTrainCommand(
+    playerId: PlayerId,
+    buildingId: number,
+    unitType: UnitType
+  ): void {
+    const building = this.buildingById.get(buildingId);
+    if (!building || building.playerId !== playerId || !building.isComplete) {
+      return;
+    }
+
+    const bStats = BUILDING_STATS[building.type];
+    if (!bStats.trainableUnits.includes(unitType)) {
+      return;
+    }
+
+    if (building.trainQueue.length >= BUILDING_CONFIG.maxQueueSize) {
+      this.emitNotification(playerId, 'queue_full');
+      return;
+    }
+
+    const uStats = UNIT_STATS[unitType];
+    if (!this.hasResources(playerId, uStats.cost)) {
+      this.emitNotification(playerId, 'insufficient_resources');
+      return;
+    }
+
+    this.deductResources(playerId, uStats.cost);
+    building.trainQueue.push(unitType);
+  }
+
+  private handleCancelTrainCommand(
+    playerId: PlayerId,
+    buildingId: number,
+    queueIndex: number
+  ): void {
+    const building = this.buildingById.get(buildingId);
+    if (!building || building.playerId !== playerId) {
+      return;
+    }
+    if (queueIndex < 0 || queueIndex >= building.trainQueue.length) {
+      return;
+    }
+
+    const removed = building.trainQueue.splice(queueIndex, 1)[0]!;
+    const cost = UNIT_STATS[removed].cost;
+    const rate = BUILDING_CONFIG.queueCancelRefundRate;
+    this.refundResources(playerId, {
+      wood: Math.floor(cost.wood * rate),
+      food: Math.floor(cost.food * rate),
+      gold: Math.floor(cost.gold * rate),
+      stone: Math.floor(cost.stone * rate),
+    });
+
+    if (queueIndex === 0) {
+      building.trainProgress = 0;
+      building.pausedByPopCap = false;
+    }
+  }
+
+  private handleSetRallyPointCommand(
+    playerId: PlayerId,
+    buildingId: number,
+    target: GridPos,
+    resourceId: number | null
+  ): void {
+    const building = this.buildingById.get(buildingId);
+    if (!building || building.playerId !== playerId) {
+      return;
+    }
+    if (BUILDING_STATS[building.type].trainableUnits.length === 0) {
+      return;
+    }
+    if (!Number.isFinite(target.x) || !Number.isFinite(target.y)) {
+      return;
+    }
+
+    const pad = MOVEMENT_CONFIG.mapEdgePadding;
+    const clampedTarget: GridPos = {
+      x: clampFloat(target.x, pad, this.map.width - pad),
+      y: clampFloat(target.y, pad, this.map.height - pad),
+    };
+
+    let validResourceId: number | null = null;
+    if (resourceId !== null && building.type === 'town_center') {
+      const node = this.resourceById.get(resourceId);
+      if (node && node.remaining > 0) {
+        validResourceId = node.id;
+      }
+    }
+
+    building.rallyPoint = {
+      target: clampedTarget,
+      resourceId: validResourceId,
+    };
+  }
+
+  private collectBuildingWorkerTiles(
+    buildingId: number,
+    excludeIds: ReadonlySet<number>
+  ): Set<number> {
+    const occupied = new Set<number>();
+    const width = this.map.width;
+    for (const u of this.units) {
+      if (excludeIds.has(u.id)) continue;
+      if (u.targetBuildingId !== buildingId) continue;
+      if (u.state === 'building' || u.state === 'repairing') {
+        occupied.add(Math.floor(u.y) * width + Math.floor(u.x));
+      } else if ((u.state === 'moving_to_build' || u.state === 'moving_to_repair') && u.goal) {
+        occupied.add(Math.floor(u.goal.y) * width + Math.floor(u.goal.x));
+      }
+    }
+    return occupied;
+  }
+
+  private assignBuildApproach(
+    unit: Unit,
+    building: Building,
+    targetState: 'moving_to_build' | 'moving_to_repair',
+    claimedTiles?: ReadonlySet<number>
+  ): TilePos | null {
+    const workState: UnitState = targetState === 'moving_to_build' ? 'building' : 'repairing';
+
+    if (
+      distanceToBuildingAABB(unit.x, unit.y, building) <=
+      unit.radius + BUILDING_CONFIG.buildReachPadding
+    ) {
+      unit.state = workState;
+      unit.vx = 0;
+      unit.vy = 0;
+      unit.path = [];
+      unit.pathIndex = 0;
+      unit.goal = null;
+      unit.noProgressTicks = 0;
+      unit.repathAttempts = 0;
+      return { tx: Math.floor(unit.x), ty: Math.floor(unit.y) };
+    }
+
+    const perimeter = getBuildingPerimeterTiles(this.map, building);
+    if (perimeter.length === 0) {
+      if (targetState === 'moving_to_build') {
+        this.advanceToNextQueuedBuild(unit);
+      } else {
+        unit.targetBuildingId = null;
+        this.stopUnit(unit);
+      }
+      return null;
+    }
+
+    const occupied =
+      claimedTiles ?? this.collectBuildingWorkerTiles(building.id, new Set([unit.id]));
+
+    perimeter.sort((a, b) => {
+      const aOcc = occupied.has(a.ty * this.map.width + a.tx) ? 1 : 0;
+      const bOcc = occupied.has(b.ty * this.map.width + b.tx) ? 1 : 0;
+      if (aOcc !== bOcc) return aOcc - bOcc;
+      const da = (a.tx + 0.5 - unit.x) ** 2 + (a.ty + 0.5 - unit.y) ** 2;
+      const db = (b.tx + 0.5 - unit.x) ** 2 + (b.ty + 0.5 - unit.y) ** 2;
+      return da - db;
+    });
+
+    for (const tile of perimeter) {
+      const clampedX = Math.max(building.tx, Math.min(building.tx + building.width - 1, tile.tx));
+      const clampedY = Math.max(building.ty, Math.min(building.ty + building.height - 1, tile.ty));
+      const ox = Math.sign(clampedX - tile.tx) * 0.15;
+      const oy = Math.sign(clampedY - tile.ty) * 0.15;
+      const goal: GridPos = { x: tile.tx + 0.5 + ox, y: tile.ty + 0.5 + oy };
+      if (this.assignUnitPath(unit, goal, targetState, true)) {
+        return tile;
+      }
+    }
+
+    if (targetState === 'moving_to_build') {
+      this.advanceToNextQueuedBuild(unit);
+    } else {
+      unit.targetBuildingId = null;
+      this.stopUnit(unit);
+    }
+    return null;
+  }
+
+  private advanceToNextQueuedBuild(unit: Unit): void {
+    unit.targetBuildingId = null;
+    while (unit.queuedBuildIds.length > 0) {
+      const nextId = unit.queuedBuildIds.shift()!;
+      const nextBuilding = this.buildingById.get(nextId);
+      if (nextBuilding && !nextBuilding.isComplete && nextBuilding.playerId === unit.playerId) {
+        unit.targetBuildingId = nextBuilding.id;
+        this.assignBuildApproach(unit, nextBuilding, 'moving_to_build');
+        return;
+      }
+    }
+    this.stopUnit(unit);
+  }
+
+  private updateConstructionAndRepair(dtSec: number): void {
+    const buildersByBuilding = new Map<number, Unit[]>();
+    const repairersByBuilding = new Map<number, Unit[]>();
+
+    for (const unit of this.units) {
+      if (unit.type !== 'villager') {
+        continue;
+      }
+
+      if (unit.state === 'moving_to_build' || unit.state === 'building') {
+        const b =
+          unit.targetBuildingId !== null ? this.buildingById.get(unit.targetBuildingId) : undefined;
+        if (!b || b.isComplete) {
+          this.advanceToNextQueuedBuild(unit);
+          continue;
+        }
+        if (
+          unit.state === 'moving_to_build' &&
+          distanceToBuildingAABB(unit.x, unit.y, b) <= unit.radius + BUILDING_CONFIG.buildReachPadding
+        ) {
+          unit.state = 'building';
+          unit.vx = 0;
+          unit.vy = 0;
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.goal = null;
+          unit.noProgressTicks = 0;
+          unit.repathAttempts = 0;
+        }
+        if (unit.state === 'building') {
+          let list = buildersByBuilding.get(b.id);
+          if (!list) {
+            list = [];
+            buildersByBuilding.set(b.id, list);
+          }
+          list.push(unit);
+        }
+        continue;
+      }
+
+      if (unit.state === 'moving_to_repair' || unit.state === 'repairing') {
+        const b =
+          unit.targetBuildingId !== null ? this.buildingById.get(unit.targetBuildingId) : undefined;
+        if (!b || !b.isComplete || b.hp >= b.maxHp) {
+          unit.targetBuildingId = null;
+          this.stopUnit(unit);
+          continue;
+        }
+        if (
+          unit.state === 'moving_to_repair' &&
+          distanceToBuildingAABB(unit.x, unit.y, b) <= unit.radius + BUILDING_CONFIG.buildReachPadding
+        ) {
+          unit.state = 'repairing';
+          unit.vx = 0;
+          unit.vy = 0;
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.goal = null;
+          unit.noProgressTicks = 0;
+          unit.repathAttempts = 0;
+        }
+        if (unit.state === 'repairing') {
+          let list = repairersByBuilding.get(b.id);
+          if (!list) {
+            list = [];
+            repairersByBuilding.set(b.id, list);
+          }
+          list.push(unit);
+        }
+      }
+    }
+
+    // 1. Advance construction on foundations with active builders
+    for (const [buildingId, activeBuilders] of buildersByBuilding) {
+      const building = this.buildingById.get(buildingId);
+      if (!building || building.isComplete) continue;
+
+      const stats = BUILDING_STATS[building.type];
+      const speedMultiplier =
+        1 + (activeBuilders.length - 1) * BUILDING_CONFIG.extraBuilderRateFactor;
+      const deltaProgress = (dtSec / stats.buildTimeSec) * speedMultiplier;
+      building.buildProgress = Math.min(1, building.buildProgress + deltaProgress);
+      building.hp = Math.max(
+        1,
+        Math.min(building.maxHp, Math.round(1 + (building.maxHp - 1) * building.buildProgress))
+      );
+
+      if (building.buildProgress >= 1) {
+        building.buildProgress = 1;
+        building.isComplete = true;
+        building.hp = building.maxHp;
+
+        if (building.type === 'farm') {
+          building.farmFoodRemaining = BUILDING_CONFIG.farmFoodAmount;
+        }
+
+        // Auto-deposit any carried cargo when completing a Storage or Town Center
+        if (building.isDropoff) {
+          for (const builder of activeBuilders) {
+            if (builder.carryType !== null && builder.carryAmount > 0) {
+              this.playerResources[builder.playerId][builder.carryType] += builder.carryAmount;
+              builder.carryAmount = 0;
+              builder.carryType = null;
+            }
+          }
+        }
+
+        let farmAssigned = false;
+        for (const builder of activeBuilders) {
+          if (building.type === 'farm' && !farmAssigned && builder.queuedBuildIds.length === 0) {
+            farmAssigned = true;
+            this.assignFarmWork(builder, building);
+          } else {
+            this.advanceToNextQueuedBuild(builder);
+          }
+        }
+      }
+    }
+
+    // 2. Advance repair on damaged completed buildings with active repairers
+    for (const [buildingId, activeRepairers] of repairersByBuilding) {
+      const building = this.buildingById.get(buildingId);
+      if (!building || !building.isComplete || building.hp >= building.maxHp) continue;
+
+      const stats = BUILDING_STATS[building.type];
+      const speedMultiplier =
+        1 + (activeRepairers.length - 1) * BUILDING_CONFIG.extraBuilderRateFactor;
+      const desiredHpGain = (stats.maxHp / stats.buildTimeSec) * speedMultiplier * dtSec;
+      const actualHpGain = Math.min(desiredHpGain, building.maxHp - building.hp);
+      const repairFraction = actualHpGain / stats.maxHp;
+
+      const wholeCharge = createEmptyResourcePool();
+      const nextRemainder = createEmptyResourcePool();
+      let canAfford = true;
+
+      for (const type of RESOURCE_TYPES) {
+        const neededFloat =
+          building.repairCostRemainder[type] +
+          stats.cost[type] * BUILDING_CONFIG.repairCostMultiplier * repairFraction;
+        const charge = Math.floor(neededFloat + 1e-9);
+        wholeCharge[type] = charge;
+        nextRemainder[type] = Math.max(0, neededFloat - charge);
+        if (this.playerResources[building.playerId][type] < charge) {
+          canAfford = false;
+        }
+      }
+
+      if (!canAfford) {
+        this.emitNotification(building.playerId, 'insufficient_resources');
+        for (const repairer of activeRepairers) {
+          repairer.targetBuildingId = null;
+          this.stopUnit(repairer);
+        }
+        continue;
+      }
+
+      this.deductResources(building.playerId, wholeCharge);
+      for (const type of RESOURCE_TYPES) {
+        building.repairCostRemainder[type] = nextRemainder[type];
+      }
+
+      building.hp = Math.min(building.maxHp, building.hp + actualHpGain);
+      if (building.maxHp - building.hp <= 1e-6) {
+        building.hp = building.maxHp;
+        for (const type of RESOURCE_TYPES) {
+          building.repairCostRemainder[type] = 0;
+        }
+        for (const repairer of activeRepairers) {
+          repairer.targetBuildingId = null;
+          this.stopUnit(repairer);
+        }
+      }
+    }
+  }
+
+  private updateTrainingQueues(dtSec: number): void {
+    for (const building of this.buildings) {
+      if (!building.isComplete || building.trainQueue.length === 0) {
+        building.trainProgress = 0;
+        building.pausedByPopCap = false;
+        continue;
+      }
+
+      const unitType = building.trainQueue[0]!;
+      const trainTimeSec = UNIT_STATS[unitType].trainTimeSec;
+
+      if (building.trainProgress < 1) {
+        building.trainProgress = Math.min(1, building.trainProgress + dtSec / trainTimeSec);
+      }
+
+      if (building.trainProgress >= 1) {
+        const pop = this.getPopulation(building.playerId);
+        if (pop.used >= pop.cap) {
+          if (!building.pausedByPopCap) {
+            building.pausedByPopCap = true;
+            this.emitNotification(building.playerId, 'population_capped');
+          }
+          continue;
+        }
+
+        building.trainQueue.shift();
+        building.trainProgress = 0;
+        building.pausedByPopCap = false;
+        this.spawnTrainedUnit(building, unitType);
+      }
+    }
+  }
+
+  private spawnTrainedUnit(building: Building, unitType: UnitType): void {
+    const center = getBuildingCenter(building);
+    const desiredPoint: GridPos = building.rallyPoint?.target ?? {
+      x: center.x + 2,
+      y: center.y + 2,
+    };
+
+    const perimeter = getBuildingPerimeterTiles(this.map, building);
+    const occupied = this.collectOccupiedStationaryTiles(new Set());
+    perimeter.sort((a, b) => {
+      const aOcc = occupied.has(a.ty * this.map.width + a.tx) ? 1 : 0;
+      const bOcc = occupied.has(b.ty * this.map.width + b.tx) ? 1 : 0;
+      if (aOcc !== bOcc) return aOcc - bOcc;
+      const da = (a.tx + 0.5 - desiredPoint.x) ** 2 + (a.ty + 0.5 - desiredPoint.y) ** 2;
+      const db = (b.tx + 0.5 - desiredPoint.x) ** 2 + (b.ty + 0.5 - desiredPoint.y) ** 2;
+      return da - db;
+    });
+
+    const spawnTile = perimeter[0];
+    const spawnX = spawnTile ? spawnTile.tx + 0.5 : center.x;
+    const spawnY = spawnTile ? spawnTile.ty + 0.5 : center.y;
+    const unit = this.spawnUnit(building.playerId, unitType, spawnX, spawnY);
+
+    if (building.rallyPoint) {
+      if (unit.type === 'villager' && building.rallyPoint.resourceId !== null) {
+        const node = this.resourceById.get(building.rallyPoint.resourceId);
+        if (node && node.remaining > 0) {
+          this.handleGatherCommand(building.playerId, [unit.id], node.id);
+          return;
+        }
+      }
+      this.handleMoveCommand(building.playerId, [unit.id], building.rallyPoint.target);
     }
   }
 
@@ -705,7 +1717,7 @@ export class GameWorld {
     let best: Building | null = null;
     let bestDistSq = Infinity;
     for (const b of this.buildings) {
-      if (b.playerId !== playerId || !b.isDropoff) continue;
+      if (b.playerId !== playerId || !b.isDropoff || !b.isComplete) continue;
       const center = getBuildingCenter(b);
       const distSq = (center.x - x) ** 2 + (center.y - y) ** 2;
       if (distSq < bestDistSq) {
@@ -719,7 +1731,7 @@ export class GameWorld {
   private startReturningResource(unit: Unit, resumeGatherAfterDropoff: boolean): void {
     const dropoff = this.findNearestDropoffBuilding(unit.playerId, unit.x, unit.y);
     if (!dropoff) {
-      this.clearGatherIntent(unit);
+      this.clearWorkIntent(unit);
       this.stopUnit(unit);
       return;
     }
@@ -745,7 +1757,7 @@ export class GameWorld {
 
     const perimeter = getBuildingPerimeterTiles(this.map, building);
     if (perimeter.length === 0) {
-      this.clearGatherIntent(unit);
+      this.clearWorkIntent(unit);
       this.stopUnit(unit);
       return;
     }
@@ -767,7 +1779,7 @@ export class GameWorld {
       }
     }
 
-    this.clearGatherIntent(unit);
+    this.clearWorkIntent(unit);
     this.stopUnit(unit);
   }
 
@@ -781,9 +1793,19 @@ export class GameWorld {
     unit.targetDropoffId = null;
 
     if (!unit.resumeGatherAfterDropoff) {
-      this.clearGatherIntent(unit);
+      this.clearWorkIntent(unit);
       this.stopUnit(unit);
       return;
+    }
+
+    // Resume farming assigned farm if still alive
+    if (unit.targetBuildingId !== null) {
+      const farm = this.buildingById.get(unit.targetBuildingId);
+      if (farm && farm.type === 'farm' && farm.isComplete && farm.farmFoodRemaining > 0) {
+        this.assignFarmWork(unit, farm);
+        return;
+      }
+      unit.targetBuildingId = null;
     }
 
     // Resume gathering previous node if still alive, else search nearest same-type node
@@ -800,7 +1822,7 @@ export class GameWorld {
       return;
     }
 
-    this.clearGatherIntent(unit);
+    this.clearWorkIntent(unit);
     this.stopUnit(unit);
   }
 
@@ -992,13 +2014,100 @@ export class GameWorld {
         continue;
       }
 
+      if (unit.state === 'moving_to_farm') {
+        const farm =
+          unit.targetBuildingId !== null ? this.buildingById.get(unit.targetBuildingId) : undefined;
+        if (!farm || farm.type !== 'farm' || !farm.isComplete || farm.farmFoodRemaining <= 0) {
+          unit.targetBuildingId = null;
+          if (unit.carryAmount > 0) {
+            this.startReturningResource(unit, false);
+          } else {
+            this.clearWorkIntent(unit);
+            this.stopUnit(unit);
+          }
+          continue;
+        }
+        if (distanceToBuildingAABB(unit.x, unit.y, farm) <= 0.1) {
+          unit.state = 'farming';
+          unit.vx = 0;
+          unit.vy = 0;
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.goal = null;
+          unit.noProgressTicks = 0;
+          unit.repathAttempts = 0;
+        }
+        continue;
+      }
+
+      if (unit.state === 'farming') {
+        const farm =
+          unit.targetBuildingId !== null ? this.buildingById.get(unit.targetBuildingId) : undefined;
+        if (!farm || farm.type !== 'farm' || !farm.isComplete || farm.farmFoodRemaining <= 0) {
+          unit.targetBuildingId = null;
+          if (unit.carryAmount > 0) {
+            this.startReturningResource(unit, false);
+          } else {
+            this.clearWorkIntent(unit);
+            this.stopUnit(unit);
+          }
+          continue;
+        }
+
+        if (unit.carryType !== null && unit.carryType !== 'food') {
+          if (unit.carryAmount > 0) {
+            this.discardedResources[unit.carryType] += unit.carryAmount;
+            unit.carryAmount = 0;
+          }
+          unit.carryType = 'food';
+          unit.gatherProgress = 0;
+        } else if (unit.carryType === null) {
+          unit.carryType = 'food';
+        }
+
+        const stats = RESOURCE_STATS.food;
+        unit.gatherProgress += stats.gatherRate * dtSec;
+
+        if (unit.gatherProgress >= 1) {
+          const room = stats.carryCapacity - unit.carryAmount;
+          const whole = Math.floor(unit.gatherProgress);
+          const taken = Math.min(whole, room, farm.farmFoodRemaining);
+          if (taken > 0) {
+            farm.farmFoodRemaining -= taken;
+            unit.carryAmount += taken;
+            unit.gatherProgress -= taken;
+            this.farmGeneratedResources.food += taken;
+          }
+
+          if (farm.farmFoodRemaining <= 0) {
+            farm.farmFoodRemaining = 0;
+            this.removeBuilding(farm);
+            unit.targetBuildingId = null;
+            unit.gatherProgress = 0;
+            if (unit.carryAmount > 0) {
+              this.startReturningResource(unit, false);
+            } else {
+              this.clearWorkIntent(unit);
+              this.stopUnit(unit);
+            }
+            continue;
+          }
+
+          if (unit.carryAmount >= stats.carryCapacity) {
+            unit.gatherProgress = 0;
+            this.startReturningResource(unit, true);
+          }
+        }
+        continue;
+      }
+
       if (unit.state === 'returning_resource') {
         let building =
           unit.targetDropoffId !== null ? this.buildingById.get(unit.targetDropoffId) : undefined;
-        if (!building) {
+        if (!building || !building.isComplete) {
           building = this.findNearestDropoffBuilding(unit.playerId, unit.x, unit.y) ?? undefined;
           if (!building) {
-            this.clearGatherIntent(unit);
+            this.clearWorkIntent(unit);
             this.stopUnit(unit);
             continue;
           }
@@ -1018,7 +2127,7 @@ export class GameWorld {
   private assignUnitPath(
     unit: Unit,
     slot: GridPos,
-    targetState: 'moving' | 'moving_to_resource' | 'returning_resource',
+    targetState: WalkingUnitState,
     resetRepathCounter: boolean
   ): boolean {
     const distToSlot = Math.hypot(slot.x - unit.x, slot.y - unit.y);
@@ -1067,6 +2176,31 @@ export class GameWorld {
     unit.noProgressTicks = 0;
     unit.bestDistToWaypoint = Infinity;
     unit.repathAttempts = 0;
+  }
+
+  private handleWalkingArrival(unit: Unit): void {
+    switch (unit.state) {
+      case 'moving':
+        this.stopUnit(unit);
+        break;
+      case 'moving_to_resource':
+        this.handleGatherApproachArrival(unit);
+        break;
+      case 'returning_resource':
+        this.handleDropoffApproachArrival(unit);
+        break;
+      case 'moving_to_build':
+        this.handleBuildApproachArrival(unit);
+        break;
+      case 'moving_to_repair':
+        this.handleRepairApproachArrival(unit);
+        break;
+      case 'moving_to_farm':
+        this.handleFarmApproachArrival(unit);
+        break;
+      default:
+        break;
+    }
   }
 
   private updateUnits(dtSec: number): void {
@@ -1121,13 +2255,7 @@ export class GameWorld {
 
       const isFinal = unit.pathIndex === unit.path.length - 1;
       if (isFinal && dist <= MOVEMENT_CONFIG.finalArrivalDist) {
-        if (unit.state === 'moving') {
-          this.stopUnit(unit);
-        } else if (unit.state === 'moving_to_resource') {
-          this.handleGatherApproachArrival(unit);
-        } else if (unit.state === 'returning_resource') {
-          this.handleDropoffApproachArrival(unit);
-        }
+        this.handleWalkingArrival(unit);
         continue;
       }
 
@@ -1327,13 +2455,7 @@ export class GameWorld {
       const distGoal = Math.hypot(unit.goal.x - unit.x, unit.goal.y - unit.y);
 
       if (unit.pathIndex === unit.path.length - 1 && distGoal <= MOVEMENT_CONFIG.finalArrivalDist) {
-        if (unit.state === 'moving') {
-          this.stopUnit(unit);
-        } else if (unit.state === 'moving_to_resource') {
-          this.handleGatherApproachArrival(unit);
-        } else if (unit.state === 'returning_resource') {
-          this.handleDropoffApproachArrival(unit);
-        }
+        this.handleWalkingArrival(unit);
         continue;
       }
 
@@ -1490,7 +2612,7 @@ export class GameWorld {
   private handleDropoffApproachArrival(unit: Unit): void {
     const building =
       unit.targetDropoffId !== null ? this.buildingById.get(unit.targetDropoffId) : undefined;
-    if (!building) {
+    if (!building || !building.isComplete) {
       this.startReturningResource(unit, unit.resumeGatherAfterDropoff);
       return;
     }
@@ -1505,6 +2627,73 @@ export class GameWorld {
 
     // Try picking an open perimeter tile of the dropoff building
     this.startReturningToSpecificBuilding(unit, building, unit.resumeGatherAfterDropoff);
+  }
+
+  private handleBuildApproachArrival(unit: Unit): void {
+    const building =
+      unit.targetBuildingId !== null ? this.buildingById.get(unit.targetBuildingId) : undefined;
+    if (!building || building.isComplete) {
+      this.advanceToNextQueuedBuild(unit);
+      return;
+    }
+    if (
+      distanceToBuildingAABB(unit.x, unit.y, building) <=
+      unit.radius + BUILDING_CONFIG.buildReachPadding
+    ) {
+      unit.state = 'building';
+      unit.vx = 0;
+      unit.vy = 0;
+      unit.path = [];
+      unit.pathIndex = 0;
+      unit.goal = null;
+      unit.noProgressTicks = 0;
+      unit.repathAttempts = 0;
+      return;
+    }
+    this.assignBuildApproach(unit, building, 'moving_to_build');
+  }
+
+  private handleRepairApproachArrival(unit: Unit): void {
+    const building =
+      unit.targetBuildingId !== null ? this.buildingById.get(unit.targetBuildingId) : undefined;
+    if (!building || !building.isComplete || building.hp >= building.maxHp) {
+      unit.targetBuildingId = null;
+      this.stopUnit(unit);
+      return;
+    }
+    if (
+      distanceToBuildingAABB(unit.x, unit.y, building) <=
+      unit.radius + BUILDING_CONFIG.buildReachPadding
+    ) {
+      unit.state = 'repairing';
+      unit.vx = 0;
+      unit.vy = 0;
+      unit.path = [];
+      unit.pathIndex = 0;
+      unit.goal = null;
+      unit.noProgressTicks = 0;
+      unit.repathAttempts = 0;
+      return;
+    }
+    this.assignBuildApproach(unit, building, 'moving_to_repair');
+  }
+
+  private handleFarmApproachArrival(unit: Unit): void {
+    const farm =
+      unit.targetBuildingId !== null ? this.buildingById.get(unit.targetBuildingId) : undefined;
+    if (!farm || farm.type !== 'farm' || !farm.isComplete || farm.farmFoodRemaining <= 0) {
+      unit.targetBuildingId = null;
+      this.stopUnit(unit);
+      return;
+    }
+    unit.state = 'farming';
+    unit.vx = 0;
+    unit.vy = 0;
+    unit.path = [];
+    unit.pathIndex = 0;
+    unit.goal = null;
+    unit.noProgressTicks = 0;
+    unit.repathAttempts = 0;
   }
 
   private handleBlockedWalkingUnit(unit: Unit, distGoal: number): void {
@@ -1548,7 +2737,7 @@ export class GameWorld {
     if (unit.state === 'returning_resource') {
       const building =
         unit.targetDropoffId !== null ? this.buildingById.get(unit.targetDropoffId) : undefined;
-      if (building) {
+      if (building && building.isComplete) {
         if (
           distanceToBuildingAABB(unit.x, unit.y, building) <=
           unit.radius + RESOURCE_GATHER_CONFIG.dropoffReachPadding
@@ -1562,7 +2751,64 @@ export class GameWorld {
           return;
         }
       }
-      this.clearGatherIntent(unit);
+      this.clearWorkIntent(unit);
+      this.stopUnit(unit);
+      return;
+    }
+
+    if (unit.state === 'moving_to_build' || unit.state === 'moving_to_repair') {
+      const building =
+        unit.targetBuildingId !== null ? this.buildingById.get(unit.targetBuildingId) : undefined;
+      const isBuild = unit.state === 'moving_to_build';
+      if (!building || (isBuild && building.isComplete) || (!isBuild && (!building.isComplete || building.hp >= building.maxHp))) {
+        if (isBuild) {
+          this.advanceToNextQueuedBuild(unit);
+        } else {
+          unit.targetBuildingId = null;
+          this.stopUnit(unit);
+        }
+        return;
+      }
+      if (
+        distanceToBuildingAABB(unit.x, unit.y, building) <=
+        unit.radius + BUILDING_CONFIG.buildReachPadding
+      ) {
+        unit.state = isBuild ? 'building' : 'repairing';
+        unit.vx = 0;
+        unit.vy = 0;
+        unit.path = [];
+        unit.goal = null;
+        return;
+      }
+      if (unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+        unit.repathAttempts += 1;
+        this.assignBuildApproach(unit, building, unit.state);
+        return;
+      }
+      if (isBuild) {
+        this.advanceToNextQueuedBuild(unit);
+      } else {
+        unit.targetBuildingId = null;
+        this.stopUnit(unit);
+      }
+      return;
+    }
+
+    if (unit.state === 'moving_to_farm') {
+      const farm =
+        unit.targetBuildingId !== null ? this.buildingById.get(unit.targetBuildingId) : undefined;
+      if (farm && farm.type === 'farm' && farm.isComplete && farm.farmFoodRemaining > 0) {
+        if (distanceToBuildingAABB(unit.x, unit.y, farm) <= 0.35) {
+          this.handleFarmApproachArrival(unit);
+          return;
+        }
+        if (unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+          unit.repathAttempts += 1;
+          this.assignUnitPath(unit, getBuildingCenter(farm), 'moving_to_farm', false);
+          return;
+        }
+      }
+      this.clearWorkIntent(unit);
       this.stopUnit(unit);
       return;
     }
@@ -1613,11 +2859,40 @@ export class GameWorld {
     if (unit.state === 'returning_resource') {
       const building =
         unit.targetDropoffId !== null ? this.buildingById.get(unit.targetDropoffId) : undefined;
-      if (building && unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+      if (building && building.isComplete && unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
         unit.repathAttempts += 1;
         this.startReturningToSpecificBuilding(unit, building, unit.resumeGatherAfterDropoff);
       } else {
-        this.clearGatherIntent(unit);
+        this.clearWorkIntent(unit);
+        this.stopUnit(unit);
+      }
+      return;
+    }
+
+    if (unit.state === 'moving_to_build' || unit.state === 'moving_to_repair') {
+      const building =
+        unit.targetBuildingId !== null ? this.buildingById.get(unit.targetBuildingId) : undefined;
+      const isBuild = unit.state === 'moving_to_build';
+      if (building && unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+        unit.repathAttempts += 1;
+        this.assignBuildApproach(unit, building, unit.state);
+      } else if (isBuild) {
+        this.advanceToNextQueuedBuild(unit);
+      } else {
+        unit.targetBuildingId = null;
+        this.stopUnit(unit);
+      }
+      return;
+    }
+
+    if (unit.state === 'moving_to_farm') {
+      const farm =
+        unit.targetBuildingId !== null ? this.buildingById.get(unit.targetBuildingId) : undefined;
+      if (farm && farm.isComplete && unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+        unit.repathAttempts += 1;
+        this.assignUnitPath(unit, getBuildingCenter(farm), 'moving_to_farm', false);
+      } else {
+        this.clearWorkIntent(unit);
         this.stopUnit(unit);
       }
       return;

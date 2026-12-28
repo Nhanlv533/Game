@@ -37,11 +37,17 @@
             <span id="res-stone-label" class="res-label">Đá</span>
             <span id="res-stone-value" class="res-value">100</span>
           </div>
+          <div class="hud-divider"></div>
+          <div class="res-item res-item-pop">
+            <span class="res-dot res-dot-pop"></span>
+            <span id="res-pop-label" class="res-label">Dân số</span>
+            <span id="res-pop-value" class="res-value res-value-pop" data-capped="false">3/5</span>
+          </div>
         </div>
 
         <div class="hud-panel hud-metrics">
           <div class="hud-metric">
-            <span id="hud-units-label" class="hud-label">Quân đang chọn</span>
+            <span id="hud-units-label" class="hud-label">Đang chọn</span>
             <span id="hud-units-value" class="hud-value hud-value-accent">0 quân</span>
           </div>
           <div class="hud-divider"></div>
@@ -76,6 +82,10 @@
           <button id="locale-toggle" class="hud-btn hud-btn-accent" type="button" aria-label="Switch language">VI</button>
         </div>
       </header>
+
+      <div id="hud-toast" role="status" aria-live="polite" data-visible="false"></div>
+
+      <aside id="command-panel" aria-label="Command panel"></aside>
 
       <footer id="hud-bottom">
         <div id="hud-controls-hint" class="hud-hint"></div>

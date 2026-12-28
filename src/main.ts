@@ -5,7 +5,7 @@ import { SIMULATION_CONFIG, TERRAIN_VISUAL_CONFIG } from './data/config';
 import { DEFAULT_LOCALE, nextLocale, type Locale } from './data/i18n';
 import { RESOURCE_GATHER_CONFIG } from './data/resources';
 import { MapScene } from './render/MapScene';
-import { MapHud } from './ui';
+import { CommandPanel, MapHud } from './ui';
 
 interface KeyboardLockNavigator extends Navigator {
   readonly keyboard?: {
@@ -24,8 +24,13 @@ const LOCKED_GAME_KEYS = [
   'Digit7',
   'Digit8',
   'Digit9',
+  'KeyQ',
+  'KeyW',
+  'KeyE',
+  'KeyR',
   'KeyS',
   'KeyH',
+  'Delete',
 ];
 
 async function lockGameKeyboard(): Promise<void> {
@@ -67,16 +72,35 @@ async function toggleFullscreen(): Promise<void> {
 let currentLocale: Locale = DEFAULT_LOCALE;
 const gameMap = generateMap(SIMULATION_CONFIG.defaultSeed);
 const world = new GameWorld(gameMap, SIMULATION_CONFIG.defaultSeed);
-// Stage 3 sandbox starts Player 0 with 6 villagers for easy multi-villager gathering playtests
+// Standard match start per KEHOACH.md: 1 Town Center, 3 villagers, 200W/200F/100G/100S each
 world.setupInitialMatch({
-  player0Villagers: RESOURCE_GATHER_CONFIG.stage3Player0Villagers,
+  player0Villagers: RESOURCE_GATHER_CONFIG.standardStartingVillagers,
   player1Villagers: RESOURCE_GATHER_CONFIG.standardStartingVillagers,
+});
+
+const commandPanel = new CommandPanel({
+  onStartBuild: (buildingType) => {
+    mapScene.startBuildPlacement(buildingType);
+  },
+  onCancelPlacement: () => {
+    mapScene.cancelBuildPlacement();
+  },
+  onTrainUnit: (buildingId, unitType) => {
+    mapScene.issueTrainUnit(buildingId, unitType);
+  },
+  onCancelTrain: (buildingId, queueIndex) => {
+    mapScene.issueCancelTrain(buildingId, queueIndex);
+  },
+  onCancelConstruction: (buildingId) => {
+    mapScene.issueCancelConstruction(buildingId);
+  },
 });
 
 const hud = new MapHud({
   onToggleLocale: () => {
     currentLocale = nextLocale(currentLocale);
     hud.setLocale(currentLocale);
+    commandPanel.setLocale(currentLocale);
   },
   onToggleEdgeScroll: () => {
     mapScene.setEdgeScrollEnabled(!mapScene.isEdgeScrollEnabled());
@@ -121,6 +145,9 @@ const mapScene = new MapScene(world, {
   onSelectionChange: (selectedUnits) => {
     hud.setSelectedUnits(selectedUnits);
   },
+  onSelectedBuildingChange: (building) => {
+    hud.setSelectedBuilding(building);
+  },
   onSelectionBoxChange: (box) => {
     hud.setSelectionBox(box);
   },
@@ -130,9 +157,19 @@ const mapScene = new MapScene(world, {
   onResourcesChange: (resources) => {
     hud.setResources(resources);
   },
+  onPopulationChange: (population) => {
+    hud.setPopulation(population);
+  },
+  onNotification: (code) => {
+    hud.showNotification(code);
+  },
+  onCommandPanelSync: (state) => {
+    commandPanel.update(state);
+  },
 });
 
 hud.setLocale(currentLocale);
+commandPanel.setLocale(currentLocale);
 
 const gameConfig: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,

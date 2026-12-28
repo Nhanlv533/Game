@@ -40,9 +40,9 @@ Mỗi bên bắt đầu: 1 Nhà chính, 3 dân, 200 gỗ, 200 thực, 100 vàng,
 | Công trình | Kích thước | Giá | Máu | Tác dụng |
 |---|---|---|---|---|
 | Nhà chính | 3×3 | 275 gỗ, 100 đá | 2400 | Sinh dân, nhận tài nguyên, lên đời, +5 dân số (xây thêm được từ Đời 2) |
-| Nhà dân | 2×2 | 30 gỗ | 500 | +5 dân số (tối đa 50) |
+| Nhà dân | 2×2 | 30 gỗ | 500 | +4 dân số (tối đa 50) |
 | Kho | 2×2 | 100 gỗ | 600 | Điểm trả cả 4 loại tài nguyên |
-| Ruộng | 2×2 (đi qua được) | 60 gỗ | 200 | 250 thực, tối đa 1 dân/ruộng, hết thì biến mất (xây lại thủ công) |
+| Ruộng (đời 2) | 2×2 (đi qua được) | 60 gỗ | 200 | 250 thực, tối đa 1 dân/ruộng, hết thì biến mất (xây lại thủ công) |
 | Trại lính | 3×3 | 150 gỗ | 1200 | Sinh bộ binh |
 | Trại cung (đời 2) | 3×3 | 175 gỗ | 1200 | Sinh cung thủ |
 | Chuồng ngựa (đời 2) | 3×3 | 175 gỗ | 1200 | Sinh kỵ binh |
@@ -57,9 +57,9 @@ Mỗi bên bắt đầu: 1 Nhà chính, 3 dân, 200 gỗ, 200 thực, 100 vàng,
 
 ### Chi tiết cơ chế đã chốt
 - **Kinh tế & Xây dựng:**
-  - Thực tự nhiên chỉ gồm bụi quả (berry) + Ruộng (không thú săn di chuyển ở bản đầu).
-  - Đặt móng trừ tài nguyên ngay, móng bắt đầu ở 1 HP; huỷ móng hoàn trả theo % chưa xây xong; nhiều dân xây cùng lúc sẽ nhanh hơn; dân sửa được công trình hỏng (tốn tài nguyên tỷ lệ theo % máu sửa).
-  - Hàng đợi sinh quân tối đa **5 đơn vị/nhà**, đặt lệnh trừ tài nguyên ngay (huỷ hoàn 100%); chạm trần dân số thì tạm dừng ở 100% và thông báo (không xoá khỏi hàng đợi); hỗ trợ điểm tập kết (**rally point**).
+  - Thực tự nhiên Đời 1 chỉ gồm bụi quả (berry); Ruộng mở khoá từ Đời 2 (không thú săn di chuyển ở bản đầu).
+  - Đặt móng trừ tài nguyên ngay, móng bắt đầu ở 1 HP; huỷ móng hoàn `floor(giá × (1 - %đã_xây))`; nhiều dân xây cùng lúc sẽ nhanh hơn (`1.0×` + `0.5×` mỗi dân thêm); dân sửa được công trình hỏng (sửa 100% HP tốn 50% giá xây gốc, thiếu tài nguyên thì dừng và báo).
+  - Hàng đợi sinh quân tối đa **10 đơn vị/nhà**, đặt lệnh trừ tài nguyên ngay (huỷ hoàn **95%** làm tròn xuống); chạm trần dân số thì tạm dừng ở 100% và thông báo (không xoá khỏi hàng đợi); hỗ trợ điểm tập kết (**rally point**).
 - **Chiến đấu & Lên Đời 2:**
   - Khắc chế (**×1.5 sát thương**): bộ binh > kỵ binh > cung thủ > bộ binh.
   - Lính đứng yên tự đánh địch trong tầm + hỗ trợ `Attack-Move (A)`; dân không tự lao vào đánh (trừ khi được ra lệnh).

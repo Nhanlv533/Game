@@ -12,6 +12,8 @@ export interface ResourceCost {
 export interface UnitStats {
   readonly type: UnitType;
   readonly cost: ResourceCost;
+  /** Training duration in seconds at its production building. */
+  readonly trainTimeSec: number;
   readonly maxHp: number;
   readonly attack: number;
   readonly range: number;
@@ -29,6 +31,7 @@ export const UNIT_STATS: Record<UnitType, UnitStats> = {
   villager: {
     type: 'villager',
     cost: { wood: 0, food: 50, gold: 0, stone: 0 },
+    trainTimeSec: 20,
     maxHp: 40,
     attack: 3,
     range: 1,
@@ -40,6 +43,7 @@ export const UNIT_STATS: Record<UnitType, UnitStats> = {
   infantry: {
     type: 'infantry',
     cost: { wood: 0, food: 60, gold: 20, stone: 0 },
+    trainTimeSec: 22,
     maxHp: 70,
     attack: 8,
     range: 1,
@@ -51,6 +55,7 @@ export const UNIT_STATS: Record<UnitType, UnitStats> = {
   archer: {
     type: 'archer',
     cost: { wood: 40, food: 0, gold: 40, stone: 0 },
+    trainTimeSec: 24,
     maxHp: 40,
     attack: 6,
     range: 5,
@@ -62,6 +67,7 @@ export const UNIT_STATS: Record<UnitType, UnitStats> = {
   cavalry: {
     type: 'cavalry',
     cost: { wood: 0, food: 70, gold: 60, stone: 0 },
+    trainTimeSec: 28,
     maxHp: 110,
     attack: 10,
     range: 1,
@@ -92,8 +98,7 @@ export const PLAYER_COLORS: Record<PlayerId, PlayerVisualPalette> = {
 };
 
 /**
- * Initial 20-unit sandbox army spawned near Player 0 base in Stage 2
- * to directly verify the acceptance criterion (20 units navigating around obstacles).
+ * Initial 20-unit sandbox army used in Stage 2 unit/stress tests.
  */
 export const STAGE2_INITIAL_ARMY: readonly { readonly type: UnitType; readonly count: number }[] = [
   { type: 'villager', count: 5 },

@@ -8,7 +8,13 @@ export type UnitState =
   | 'moving_to_resource'
   | 'waiting_for_resource'
   | 'gathering'
-  | 'returning_resource';
+  | 'returning_resource'
+  | 'moving_to_build'
+  | 'building'
+  | 'moving_to_repair'
+  | 'repairing'
+  | 'moving_to_farm'
+  | 'farming';
 
 export interface Unit {
   readonly id: number;
@@ -39,6 +45,9 @@ export interface Unit {
   targetDropoffId: number | null;
   resumeGatherAfterDropoff: boolean;
   waitPollTicks: number;
+  // Stage 4 construction, repair, and farming state
+  targetBuildingId: number | null;
+  queuedBuildIds: number[];
 }
 
 export function createUnit(
@@ -77,5 +86,7 @@ export function createUnit(
     targetDropoffId: null,
     resumeGatherAfterDropoff: false,
     waitPollTicks: 0,
+    targetBuildingId: null,
+    queuedBuildIds: [],
   };
 }

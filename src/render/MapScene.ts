@@ -1,12 +1,15 @@
 import Phaser from 'phaser';
 import {
   FixedClock,
+  type Building,
   type GameWorld,
+  type NotificationCode,
+  type PopulationInfo,
   type TerrainType,
   type TilePos,
   type Unit,
 } from '../core';
-import type { BuildingType } from '../data/buildings';
+import { BUILDING_STATS, type BuildingType } from '../data/buildings';
 import {
   CAMERA_CONFIG,
   ISO_CONFIG,
@@ -14,6 +17,7 @@ import {
   TERRAIN_VISUAL_CONFIG,
 } from '../data/config';
 import type { ResourcePool, ResourceType } from '../data/resources';
+import type { UnitType } from '../data/units';
 import {
   CameraController,
   SelectionController,
@@ -28,7 +32,7 @@ import {
   type CameraView,
 } from './iso';
 import { UnitRenderer } from './UnitRenderer';
-import { WorldEntityRenderer } from './WorldEntityRenderer';
+import { WorldEntityRenderer, type PlacementPreviewState } from './WorldEntityRenderer';
 
 export interface HoverTileInfo {
   readonly tile: TilePos | null;
@@ -38,16 +42,37 @@ export interface HoverTileInfo {
   readonly pointerInsideCanvas: boolean;
 }
 
+export interface CommandPanelSyncState {
+  readonly selectedUnits: readonly Unit[];
+  readonly selectedBuilding: Building | null;
+  readonly placementBuildingType: BuildingType | null;
+  readonly resources: Readonly<ResourcePool>;
+  readonly playerAge: 1 | 2;
+  readonly population: PopulationInfo;
+}
+
 export interface MapSceneCallbacks {
   readonly onHoverTile?: (info: HoverTileInfo) => void;
   readonly onSelectionChange?: (selectedUnits: readonly Unit[]) => void;
+  readonly onSelectedBuildingChange?: (building: Building | null) => void;
   readonly onSelectionBoxChange?: (box: SelectionBoxRect | null) => void;
   readonly onCameraChange?: (snapshot: CameraSnapshot) => void;
   readonly onResourcesChange?: (resources: Readonly<ResourcePool>) => void;
+  readonly onPopulationChange?: (population: PopulationInfo) => void;
+  readonly onNotification?: (code: NotificationCode) => void;
+  readonly onCommandPanelSync?: (state: CommandPanelSyncState) => void;
 }
 
 const LEFT_MAP_TEXTURE_KEY = 'iso-map-left';
 const RIGHT_MAP_TEXTURE_KEY = 'iso-map-right';
+
+function getPlacementOriginTile(buildingType: BuildingType, cursorTile: TilePos): TilePos {
+  const stats = BUILDING_STATS[buildingType];
+  return {
+    tx: cursorTile.tx - Math.floor((stats.width - 1) / 2),
+    ty: cursorTile.ty - Math.floor((stats.height - 1) / 2),
+  };
+}
 
 export class MapScene extends Phaser.Scene {
   private readonly world: GameWorld;
@@ -64,6 +89,8 @@ export class MapScene extends Phaser.Scene {
   private selectedTile: TilePos | null = null;
   private overlayDirty = true;
   private lastResourceSnapshot = '';
+  private lastPopulationSnapshot = '';
+  private lastCommandPanelSnapshot = '';
   private gameSpeed: number = SIMULATION_CONFIG.defaultSpeed;
 
   constructor(world: GameWorld, callbacks: MapSceneCallbacks = {}) {
@@ -81,7 +108,7 @@ export class MapScene extends Phaser.Scene {
     this.overlayGraphics = this.add.graphics();
     this.overlayGraphics.setDepth(10);
 
-    this.entityRenderer = new WorldEntityRenderer(this, 15);
+    this.entityRenderer = new WorldEntityRenderer(this, 15, 24);
     this.unitRenderer = new UnitRenderer(this, 20);
 
     const bounds = getMapWorldBounds(gameMap.width, gameMap.height, ISO_CONFIG);
@@ -143,11 +170,36 @@ export class MapScene extends Phaser.Scene {
         isCameraPanning: () => this.cameraController.isCameraPanning(),
         isSpaceHeld: () => this.cameraController.isSpaceHeld(),
         getUnits: () => this.world.getUnits(),
+        getBuildingAtTile: (tx, ty) => this.world.getBuildingAtTile(tx, ty),
         onSelectionChange: (selectedIds) => {
           const selectedUnits = selectedIds
             .map((id) => this.world.getUnit(id))
             .filter((u): u is Unit => u !== undefined);
+          if (!selectedUnits.some((u) => u.type === 'villager')) {
+            this.selectionController.cancelBuildPlacement();
+          }
           this.callbacks.onSelectionChange?.(selectedUnits);
+          this.emitCommandPanelIfChanged(true);
+        },
+        onSelectedBuildingChange: (buildingId) => {
+          const building = buildingId !== null ? (this.world.getBuilding(buildingId) ?? null) : null;
+          this.callbacks.onSelectedBuildingChange?.(building);
+          this.emitCommandPanelIfChanged(true);
+        },
+        onPlacementModeChange: () => {
+          this.overlayDirty = true;
+          this.emitCommandPanelIfChanged(true);
+        },
+        onPlaceBuilding: (buildingType, cursorTile, queue, unitIds) => {
+          const originTile = getPlacementOriginTile(buildingType, cursorTile);
+          this.world.enqueueCommand({
+            type: 'build',
+            playerId: 0,
+            unitIds,
+            buildingType,
+            tile: originTile,
+            queue,
+          });
         },
         onSelectionBoxChange: (box) => {
           this.callbacks.onSelectionBoxChange?.(box);
@@ -162,12 +214,18 @@ export class MapScene extends Phaser.Scene {
         onRightClickOrder: (unitIds, target, tile, worldPos) => {
           this.handleRightClickOrder(unitIds, target, tile, worldPos);
         },
+        onRightClickBuildingOrder: (buildingId, target, tile, worldPos) => {
+          this.handleRightClickBuildingOrder(buildingId, target, tile, worldPos);
+        },
         onIssueStop: (unitIds) => {
           this.world.enqueueCommand({
             type: 'stop',
             playerId: 0,
             unitIds,
           });
+        },
+        onCommandHotkey: (code) => {
+          this.handleCommandHotkey(code);
         },
       }
     );
@@ -178,7 +236,10 @@ export class MapScene extends Phaser.Scene {
       edgeScrollEnabled: this.cameraController.isEdgeScrollEnabled(),
     });
     this.callbacks.onSelectionChange?.([]);
+    this.callbacks.onSelectedBuildingChange?.(null);
     this.emitResourcesIfChanged();
+    this.emitPopulationIfChanged();
+    this.emitCommandPanelIfChanged(true);
 
     this.scale.on('resize', (gameSize: Phaser.Structs.Size) => {
       this.cameraController.setViewport(gameSize.width, gameSize.height);
@@ -202,7 +263,20 @@ export class MapScene extends Phaser.Scene {
     );
 
     if (stepped > 0) {
+      // Clear selected building if it was removed (cancelled foundation or depleted farm)
+      const selBuildingId = this.selectionController.getSelectedBuildingId();
+      if (selBuildingId !== null && !this.world.getBuilding(selBuildingId)) {
+        this.selectionController.selectBuilding(null);
+      }
+
+      const notifications = this.world.drainNotifications(0);
+      for (const n of notifications) {
+        this.callbacks.onNotification?.(n.code);
+      }
+
       this.emitResourcesIfChanged();
+      this.emitPopulationIfChanged();
+      this.emitCommandPanelIfChanged(false);
     }
 
     // Camera movement remains at real-time speed regardless of simulation speed
@@ -213,10 +287,14 @@ export class MapScene extends Phaser.Scene {
       this.overlayDirty = false;
     }
 
+    const placementPreview = this.computePlacementPreview();
+
     this.entityRenderer.render(
       this.world.getBuildings(),
       this.world.getResources(),
-      this.cameraController.getView()
+      this.cameraController.getView(),
+      this.selectionController.getSelectedBuildingId(),
+      placementPreview
     );
 
     this.unitRenderer.render(
@@ -224,6 +302,53 @@ export class MapScene extends Phaser.Scene {
       this.selectionController.getSelectedIds(),
       delta
     );
+  }
+
+  startBuildPlacement(buildingType: BuildingType): void {
+    const stats = BUILDING_STATS[buildingType];
+    if (this.world.getPlayerAge(0) < stats.requiredAge) {
+      this.callbacks.onNotification?.('requires_age_2');
+      return;
+    }
+    if (!this.world.hasResources(0, stats.cost)) {
+      this.callbacks.onNotification?.('insufficient_resources');
+      return;
+    }
+    const hasVillager = this.getSelectedUnitsList().some((u) => u.type === 'villager');
+    if (!hasVillager) {
+      return;
+    }
+    this.selectionController.startBuildPlacement(buildingType);
+  }
+
+  cancelBuildPlacement(): void {
+    this.selectionController?.cancelBuildPlacement();
+  }
+
+  issueTrainUnit(buildingId: number, unitType: UnitType): void {
+    this.world.enqueueCommand({
+      type: 'train',
+      playerId: 0,
+      buildingId,
+      unitType,
+    });
+  }
+
+  issueCancelTrain(buildingId: number, queueIndex: number): void {
+    this.world.enqueueCommand({
+      type: 'cancelTrain',
+      playerId: 0,
+      buildingId,
+      queueIndex,
+    });
+  }
+
+  issueCancelConstruction(buildingId: number): void {
+    this.world.enqueueCommand({
+      type: 'cancelConstruction',
+      playerId: 0,
+      buildingId,
+    });
   }
 
   getGameSpeed(): number {
@@ -269,6 +394,106 @@ export class MapScene extends Phaser.Scene {
     return this.cameraController.getView();
   }
 
+  private getSelectedUnitsList(): Unit[] {
+    const out: Unit[] = [];
+    for (const id of this.selectionController.getSelectedIds()) {
+      const unit = this.world.getUnit(id);
+      if (unit && unit.playerId === 0) {
+        out.push(unit);
+      }
+    }
+    return out;
+  }
+
+  private computePlacementPreview(): PlacementPreviewState | null {
+    const buildingType = this.selectionController.getPlacementBuildingType();
+    if (!buildingType || !this.hoveredTile || !this.hoveredPointerInside) {
+      return null;
+    }
+    const originTile = getPlacementOriginTile(buildingType, this.hoveredTile);
+    const check = this.world.canPlaceBuilding(0, buildingType, originTile.tx, originTile.ty);
+    return {
+      buildingType,
+      originTile,
+      valid: check.valid,
+    };
+  }
+
+  private handleCommandHotkey(code: string): void {
+    const selectedUnits = this.getSelectedUnitsList();
+    if (selectedUnits.some((u) => u.type === 'villager')) {
+      if (code === 'KeyQ') {
+        this.startBuildPlacement('house');
+      } else if (code === 'KeyW') {
+        this.startBuildPlacement('storage');
+      } else if (code === 'KeyE') {
+        this.startBuildPlacement('barracks');
+      } else if (code === 'KeyR') {
+        this.startBuildPlacement('farm');
+      }
+      return;
+    }
+
+    const selBuildingId = this.selectionController.getSelectedBuildingId();
+    if (selBuildingId === null) {
+      return;
+    }
+    const building = this.world.getBuilding(selBuildingId);
+    if (!building || building.playerId !== 0) {
+      return;
+    }
+
+    if (code === 'Delete' && !building.isComplete) {
+      this.issueCancelConstruction(building.id);
+      return;
+    }
+
+    if (code === 'KeyQ' && building.isComplete) {
+      const trainable = BUILDING_STATS[building.type].trainableUnits;
+      const firstUnit = trainable[0];
+      if (firstUnit) {
+        this.issueTrainUnit(building.id, firstUnit);
+      }
+    }
+  }
+
+  private handleRightClickBuildingOrder(
+    buildingId: number,
+    target: { readonly x: number; readonly y: number },
+    tile: TilePos | null,
+    worldPos: { readonly wx: number; readonly wy: number }
+  ): void {
+    const building = this.world.getBuilding(buildingId);
+    if (!building || building.playerId !== 0) {
+      return;
+    }
+    if (BUILDING_STATS[building.type].trainableUnits.length === 0) {
+      return;
+    }
+
+    let resourceId: number | null = null;
+    let rallyTarget = target;
+    let markerWorld = worldPos;
+
+    if (tile && building.type === 'town_center') {
+      const node = this.world.getResourceAtTile(tile.tx, tile.ty);
+      if (node && node.remaining > 0) {
+        resourceId = node.id;
+        rallyTarget = { x: node.tx + 0.5, y: node.ty + 0.5 };
+        markerWorld = tileCenterToWorld(node.tx, node.ty, ISO_CONFIG);
+      }
+    }
+
+    this.world.enqueueCommand({
+      type: 'setRallyPoint',
+      playerId: 0,
+      buildingId: building.id,
+      target: rallyTarget,
+      resourceId,
+    });
+    this.unitRenderer.addMoveMarker(markerWorld.wx, markerWorld.wy);
+  }
+
   private handleRightClickOrder(
     unitIds: readonly number[],
     target: { readonly x: number; readonly y: number },
@@ -308,33 +533,92 @@ export class MapScene extends Phaser.Scene {
         return;
       }
 
-      // 2. Right-click on an owned dropoff building (Town Center) -> drop off cargo for carrying villagers
+      // 2. Right-click on an owned building -> assist build, repair, farm, or drop off cargo
       const building = this.world.getBuildingAtTile(tile.tx, tile.ty);
-      if (building && building.playerId === 0 && building.isDropoff) {
-        const carrierIds = selectedUnits
-          .filter((u) => u.type === 'villager' && u.carryAmount > 0)
-          .map((u) => u.id);
-        const otherIds = selectedUnits
-          .filter((u) => !(u.type === 'villager' && u.carryAmount > 0))
-          .map((u) => u.id);
-
-        if (carrierIds.length > 0) {
+      if (building && building.playerId === 0 && villagerIds.length > 0) {
+        if (!building.isComplete) {
           this.world.enqueueCommand({
-            type: 'dropoff',
+            type: 'assistBuild',
             playerId: 0,
-            unitIds: carrierIds,
+            unitIds: villagerIds,
             buildingId: building.id,
           });
-          if (otherIds.length > 0) {
+          if (nonVillagerIds.length > 0) {
             this.world.enqueueCommand({
               type: 'move',
               playerId: 0,
-              unitIds: otherIds,
+              unitIds: nonVillagerIds,
               target,
             });
           }
           this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
           return;
+        }
+
+        if (building.hp < building.maxHp) {
+          this.world.enqueueCommand({
+            type: 'repair',
+            playerId: 0,
+            unitIds: villagerIds,
+            buildingId: building.id,
+          });
+          if (nonVillagerIds.length > 0) {
+            this.world.enqueueCommand({
+              type: 'move',
+              playerId: 0,
+              unitIds: nonVillagerIds,
+              target,
+            });
+          }
+          this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
+          return;
+        }
+
+        if (building.type === 'farm' && building.farmFoodRemaining > 0) {
+          this.world.enqueueCommand({
+            type: 'workFarm',
+            playerId: 0,
+            unitIds: villagerIds,
+            buildingId: building.id,
+          });
+          if (nonVillagerIds.length > 0) {
+            this.world.enqueueCommand({
+              type: 'move',
+              playerId: 0,
+              unitIds: nonVillagerIds,
+              target,
+            });
+          }
+          this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
+          return;
+        }
+
+        if (building.isDropoff) {
+          const carrierIds = selectedUnits
+            .filter((u) => u.type === 'villager' && u.carryAmount > 0)
+            .map((u) => u.id);
+          const otherIds = selectedUnits
+            .filter((u) => !(u.type === 'villager' && u.carryAmount > 0))
+            .map((u) => u.id);
+
+          if (carrierIds.length > 0) {
+            this.world.enqueueCommand({
+              type: 'dropoff',
+              playerId: 0,
+              unitIds: carrierIds,
+              buildingId: building.id,
+            });
+            if (otherIds.length > 0) {
+              this.world.enqueueCommand({
+                type: 'move',
+                playerId: 0,
+                unitIds: otherIds,
+                target,
+              });
+            }
+            this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
+            return;
+          }
         }
       }
     }
@@ -355,6 +639,47 @@ export class MapScene extends Phaser.Scene {
     if (key !== this.lastResourceSnapshot) {
       this.lastResourceSnapshot = key;
       this.callbacks.onResourcesChange?.(res);
+    }
+  }
+
+  private emitPopulationIfChanged(): void {
+    const pop = this.world.getPopulation(0);
+    const key = `${pop.used}|${pop.cap}`;
+    if (key !== this.lastPopulationSnapshot) {
+      this.lastPopulationSnapshot = key;
+      this.callbacks.onPopulationChange?.(pop);
+    }
+  }
+
+  private emitCommandPanelIfChanged(force: boolean): void {
+    if (!this.callbacks.onCommandPanelSync) return;
+
+    const selectedUnits = this.getSelectedUnitsList();
+    const selBuildingId = this.selectionController.getSelectedBuildingId();
+    const selectedBuilding =
+      selBuildingId !== null ? (this.world.getBuilding(selBuildingId) ?? null) : null;
+    const placementBuildingType = this.selectionController.getPlacementBuildingType();
+    const resources = this.world.getPlayerResources(0);
+    const playerAge = this.world.getPlayerAge(0);
+    const population = this.world.getPopulation(0);
+
+    const bKey = selectedBuilding
+      ? `${selectedBuilding.id}:${selectedBuilding.isComplete ? 1 : 0}:${Math.round(selectedBuilding.hp)}:${Math.round(selectedBuilding.buildProgress * 100)}:${selectedBuilding.trainQueue.join(',')}:${Math.round(selectedBuilding.trainProgress * 100)}:${selectedBuilding.pausedByPopCap ? 1 : 0}:${selectedBuilding.farmFoodRemaining}`
+      : 'none';
+    const uKey = `${selectedUnits.length}:${selectedUnits.some((u) => u.type === 'villager') ? 1 : 0}`;
+    const rKey = `${resources.wood}|${resources.food}|${resources.gold}|${resources.stone}|${playerAge}|${population.used}/${population.cap}|${placementBuildingType ?? ''}`;
+    const fullKey = `${uKey}|${bKey}|${rKey}`;
+
+    if (force || fullKey !== this.lastCommandPanelSnapshot) {
+      this.lastCommandPanelSnapshot = fullKey;
+      this.callbacks.onCommandPanelSync({
+        selectedUnits,
+        selectedBuilding,
+        placementBuildingType,
+        resources,
+        playerAge,
+        population,
+      });
     }
   }
 

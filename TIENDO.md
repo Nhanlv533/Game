@@ -7,8 +7,8 @@
 | 1 | Hoàn thành | Bản đồ isometric 64×64, camera kéo & zoom, bấm sáng đúng ô + sửa lỗi HUD "—" |
 | 2 | Hoàn thành | Chọn quân, A* + tách va chạm, nhóm quân Ctrl+1..9/1..9, nút toàn màn hình, chặn phím trình duyệt |
 | 3 | Hoàn thành | Nhà chính 3×3 & 4 tài nguyên đối xứng, dân khai thác/xếp hàng/nộp đồ/tự tìm mỏ mới, bảo toàn 100% (40 test) |
-| 4 | Tiếp theo | Đặt móng, xây, sửa, trần dân số, hàng đợi sinh quân |
-| 5 | Chưa làm | Chiến đấu, đạn vật lý, khắc chế, tháp, thắng/thua |
+| 4 | Hoàn thành | Đặt móng, xây dựng/sửa chữa, trần dân số (50), hàng đợi sinh quân (10/nhà, hoàn 95%), điểm tập kết, CommandPanel |
+| 5 | Tiếp theo | Chiến đấu, đạn vật lý, khắc chế, tháp, thắng/thua |
 | 6 | Chưa làm | Máy đối thủ (tuân thủ sương mù, không gian lận) |
 | 7 | Chưa làm | Sương mù 3 trạng thái, minimap, phím tắt, lên đời 2 |
 | 8 | Chưa làm | Sprite gốc, âm thanh Web Audio, menu, cân bằng, deploy |
@@ -42,4 +42,23 @@
   - Tự kiểm tra: `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (8 file, **41/41 test pass**), `npm run build` (pass).
   - Tự kiểm thử trình duyệt (`npm run dev`): 0 lỗi console/JS; thanh HUD 4 tài nguyên gọn 1 hàng (48px); chọn 6 × Dân chuột phải bụi quả `(9, 58) • Thực` → cả 6 dân gom đủ 10 mang chấm đỏ về Nhà chính làm Thực tăng `200 → 260` rồi tự quay lại khai thác chuyến thứ 2.
 - **Còn lỗi:** Không có. *(Ghi chú minh bạch: trên trình duyệt mới trực tiếp chơi thử luồng hái quả → nộp → quay lại làm tiếp; các trường hợp mỏ cạn, đổi lệnh sang mỏ khác loại, manual dropoff và chạy dài 3.600 tick được xác nhận qua unit test tự động ở `tests/core/economy.test.ts`.)*
-- **Việc tiếp theo:** Giai đoạn 4 — Đặt móng, xây dựng & sửa công trình, giới hạn dân số (tối đa 50), hàng đợi sinh quân (tối đa 5/nhà) + rally point, và trả Player 0 về đúng 3 Dân khởi điểm.
+
+### Giai đoạn 4 — Hoàn thành (2026-12-28)
+- **Đã xong:**
+  - Chỉ số đầy đủ 8 công trình trong `src/data/buildings.ts` (`house` +4 dân số, `storage`, `barracks` mở ở Đời 1; `farm` 250 thực đi xuyên được & tối đa 1 dân, `archery_range`, `stable`, `tower`, `town_center` xây thêm khoá Đời 2) + thời gian sinh quân trong `src/data/units.ts` + bản dịch `vi`/`en` trong `src/data/i18n/index.ts`.
+  - Lõi mô phỏng `src/core/world.ts`, `src/core/building.ts`, `src/core/unit.ts`, `src/core/types.ts`:
+    - Kiểm tra đặt móng chặt chẽ (`canPlaceBuilding`): cấm xây đè lên nhà khác (kể cả Ruộng đi xuyên), mỏ tài nguyên, nước/vách đá, ngoài bản đồ, đơn vị đứng trong móng; kiểm tra Đời 2 và tài nguyên.
+    - Xây dựng từ `1 HP`, trừ tài nguyên ngay, chặn ô ngay (trừ Ruộng), nhiều dân cùng xây tăng tốc `1 + (n - 1) × 0.5`, hỗ trợ `Shift+Click` nối hàng xây liên tiếp, chuột phải phụ xây (`assistBuild`), tự nộp đồ mang sẵn khi xây xong Kho/Nhà chính, và huỷ móng (`cancelConstruction`) hoàn tỷ lệ `floor(cost × (1 - tiến độ))` + gỡ chặn ô.
+    - Sửa nhà (`repair`): chuột phải công trình bị hư hại, hồi máu theo tốc độ nhiều dân và trừ tài nguyên tỷ lệ 50% giá xây cho 100% HP; hết tài nguyên tự dừng và báo `insufficient_resources`.
+    - Logic Ruộng Đời 2 đầy đủ trong `core`: đi xuyên được, tối đa 1 dân (`farm_occupied`), thu hoạch 250 thực rồi tự biến mất gọn gàng.
+    - Giới hạn dân số (`Nhà chính +5`, `Nhà dân +4`, trần cứng `50`), hàng đợi sinh quân tối đa `10` đơn vị/nhà, đặt lệnh trừ tài nguyên ngay, bấm ô hàng đợi để huỷ hoàn `95%` làm tròn xuống (`floor`), tạm dừng ở `100%` + báo `population_capped` khi chạm trần và tự nhả quân ngay khi xây thêm nhà, điểm tập kết (`setRallyPoint`, gồm tự khai thác khi Nhà chính cắm cờ vào mỏ).
+    - Trả khởi đầu trận về đúng chuẩn `KEHOACH.md`: mỗi bên **1 Nhà chính, 3 Dân (`3/5` dân số)**, `200 Gỗ / 200 Thực / 100 Vàng / 100 Đá`.
+  - Render, Input & UI:
+    - `WorldEntityRenderer`: hình khối isometric riêng cho cả 8 công trình, giàn giáo + thanh tiến độ xây, thanh máu/sinh quân, viền chọn nhà, bóng đặt móng xanh/đỏ theo từng ô, cờ + đường nét đứt điểm tập kết.
+    - `SelectionController` & `MapScene`: chọn công trình phe mình, chế độ đặt móng + `Shift` đặt liên tiếp, chuột phải ngữ cảnh (phụ xây / sửa nhà / làm ruộng / nộp đồ / cắm cờ tập kết), phím tắt `Q/W/E/R`, `Delete`, `Esc` có chặn xung đột phím tắt trình duyệt.
+    - `CommandPanel` (góc dưới phải, tối ưu cập nhật tại chỗ cho HP & thanh tiến độ để không làm rớt click khi đang chạy nhanh) & `MapHud` (chỉ báo Dân số `3/5` đổi đỏ khi đầy, thanh thông báo `#hud-toast`, giữ `#hud-top` gọn 1 hàng `41px` ở `1280×712`).
+  - Unit tests (`tests/core/construction.test.ts` — 6 bộ test): đặt móng/chống xây đè/Đời 2/thiếu tài nguyên, xây từ 1 HP + tăng tốc nhiều dân + Shift-chain, Kho nhận 4 tài nguyên + tự nộp đồ + huỷ móng hoàn tỷ lệ, sửa nhà 50% chi phí + dừng khi thiếu tài nguyên, Ruộng Đời 2 (đi xuyên, tối đa 1 dân, thu đủ 250 thực rồi biến mất), hàng đợi tối đa 10 + huỷ hoàn 95% + tạm dừng trần dân số & tự nhả quân + trần cứng 50 + điểm tập kết (di chuyển & tự khai thác).
+  - Tự kiểm tra: `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (9 file, **47/47 test pass**), `npm run build` (pass).
+  - Tự kiểm thử trình duyệt (`npm run dev`, viewport `1280×712`): 0 lỗi console/JS; `#hud-top` gọn 1 hàng (`41px`); khởi đầu `3/5` dân số & `200/200/100/100`; đặt sinh 3 Dân (`200 → 50` Thực), bấm huỷ ô #3 hoàn đúng `47` Thực (`50 → 97`, hoàn 95%); cắm cờ tập kết Nhà chính; chạm trần `5/5` đỏ + cảnh báo `"Tạm dừng 100% — Thiếu nhà dân!"`; bấm Ruộng hiện báo Đời 2; đặt móng đè Nhà chính hiện báo `"Không thể xây đè ở vị trí này!"`; xây Nhà dân (`200 → 170` Gỗ) xong tự nhả dân thứ 6 thành `6/9`; xây Trại lính (`170 → 20` Gỗ) xong bấm sinh Bộ binh khi thiếu Thực hiện `"Không đủ tài nguyên!"`.
+- **Còn lỗi:** Không có. *(Ghi chú minh bạch: trên trình duyệt chưa có nút gây sát thương hay nút lên Đời 2 nên luồng sửa nhà `repair`, Ruộng Đời 2 `farm`, huỷ móng đang xây dở và trần cứng `50` dân số được kiểm chứng qua unit test tự động ở `tests/core/construction.test.ts`.)*
+- **Việc tiếp theo:** Giai đoạn 5 — Chiến đấu, đạn vật lý, khắc chế (`×1.5`: Bộ binh > Kỵ binh > Cung thủ > Bộ binh), Tháp canh tự bắn, điều kiện thắng/thua khi phá Nhà chính địch.

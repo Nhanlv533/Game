@@ -1,6 +1,13 @@
-import { BUILDING_STATS, type BuildingType } from '../data/buildings';
+import { BUILDING_CONFIG, BUILDING_STATS, type BuildingType } from '../data/buildings';
+import { createEmptyResourcePool, type ResourcePool } from '../data/resources';
+import type { UnitType } from '../data/units';
 import type { GameMap } from './map';
 import type { GridPos, PlayerId, TilePos } from './types';
+
+export interface RallyPoint {
+  readonly target: GridPos;
+  readonly resourceId: number | null;
+}
 
 export interface Building {
   readonly id: number;
@@ -15,6 +22,24 @@ export interface Building {
   readonly maxHp: number;
   readonly isDropoff: boolean;
   readonly walkable: boolean;
+  /** Whether construction has reached 100%. */
+  isComplete: boolean;
+  /** Construction progress in [0, 1]. */
+  buildProgress: number;
+  /** Active training queue (up to BUILDING_CONFIG.maxQueueSize). */
+  trainQueue: UnitType[];
+  /** Progress in [0, 1] for trainQueue[0]. */
+  trainProgress: number;
+  /** True when trainQueue[0] is ready at 100% but waiting for population cap. */
+  pausedByPopCap: boolean;
+  /** Optional rally point where newly trained units move/gather on spawn. */
+  rallyPoint: RallyPoint | null;
+  /** Remaining food for completed Farm buildings (0 for non-farms). */
+  farmFoodRemaining: number;
+  /** Villager ID currently assigned to this Farm (max 1). */
+  assignedFarmerId: number | null;
+  /** Fractional accumulator for integer resource deduction during repair. */
+  repairCostRemainder: ResourcePool;
 }
 
 export function createBuilding(
@@ -22,7 +47,8 @@ export function createBuilding(
   playerId: PlayerId,
   type: BuildingType,
   tx: number,
-  ty: number
+  ty: number,
+  isComplete: boolean = true
 ): Building {
   const stats = BUILDING_STATS[type];
   return {
@@ -33,10 +59,19 @@ export function createBuilding(
     ty,
     width: stats.width,
     height: stats.height,
-    hp: stats.maxHp,
+    hp: isComplete ? stats.maxHp : 1,
     maxHp: stats.maxHp,
     isDropoff: stats.isDropoff,
     walkable: stats.walkable,
+    isComplete,
+    buildProgress: isComplete ? 1 : 0,
+    trainQueue: [],
+    trainProgress: 0,
+    pausedByPopCap: false,
+    rallyPoint: null,
+    farmFoodRemaining: isComplete && type === 'farm' ? BUILDING_CONFIG.farmFoodAmount : 0,
+    assignedFarmerId: null,
+    repairCostRemainder: createEmptyResourcePool(),
   };
 }
 
