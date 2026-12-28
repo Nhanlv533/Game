@@ -9,8 +9,8 @@
 | 3 | Hoàn thành | Nhà chính 3×3 & 4 tài nguyên đối xứng, dân khai thác/xếp hàng/nộp đồ/tự tìm mỏ mới, bảo toàn 100% (40 test) |
 | 4 | Hoàn thành | Đặt móng, xây dựng/sửa chữa, trần dân số (50), hàng đợi sinh quân (10/nhà, hoàn 95%), điểm tập kết, soi trữ lượng mỏ |
 | 5 | Hoàn thành | Chiến đấu, khắc chế ×1.5, tên vật lý né được, tự động đánh/Attack-Move (A), Tháp canh, soi địch, Thắng/Thua & Đầu hàng |
-| 6 | Tiếp theo | Máy đối thủ (tuân thủ sương mù, không gian lận) |
-| 7 | Chưa làm | Sương mù 3 trạng thái, minimap, phím tắt, lên đời 2 |
+| 6 | Hoàn thành | AI không gian lận tự trinh sát đánh sau phút 5, Lên Đời 2 (core & UI), hệ sinh thái (thêm quả, Cá ven bờ, Gà/Vịt, Sư tử) |
+| 7 | Tiếp theo | Sương mù 3 trạng thái, minimap, phím tắt bổ sung (chọn dân rảnh `.`, tạm dừng `P`) |
 | 8 | Chưa làm | Sprite gốc, âm thanh Web Audio, menu, cân bằng, deploy |
 
 ## Nhật ký chi tiết
@@ -81,5 +81,29 @@
   - Tự kiểm tra: `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (10 file, **53/53 test pass**), `npm run build` (pass).
   - Tự kiểm thử trình duyệt (`npm run dev`, viewport `1280×712`): 0 lỗi console/JS; `#hud-top` gọn 1 hàng (`41px`) có nút `Đầu hàng`; bấm `Đầu hàng` → hiện modal `THẤT BẠI` → bấm `Chơi lại` reset sạch trận; xây Trại lính & sinh 2 Bộ binh (`5/5` dân số); test `A` bật/tắt banner `Attack-Move`; kéo camera sang căn cứ địch `(52, 9)`, bấm soi Nhà chính địch (`Nhà chính (Địch)`, `HP 2400/2400`, chỉ đọc); điều quân đánh tụt HP Nhà chính địch trực tiếp (`2400 → 1520 → 1423 → 1390 → 0`) → hiện modal `CHIẾN THẮNG!` và chụp ảnh nghiệm thu.
 - **Còn lỗi:** Không có. *(Ghi chú minh bạch: trên trình duyệt chưa mở khoá nút lên Đời 2 để xây Trại cung/Chuồng ngựa/Tháp canh trực tiếp, nên cung thủ bắn tên vật lý né được, tam giác khắc chế `×1.5` giữa 3 binh chủng và Tháp canh tự bắn được kiểm chứng qua unit test tự động ở `tests/core/combat.test.ts`.)*
-- **Việc tiếp theo:** Giai đoạn 6 — Máy đối thủ (AI) thu tài nguyên, xây nhà, lên đời, sinh quân và tấn công theo đợt thông qua cùng kiểu `Command` (không gian lận tài nguyên).
+
+### Giai đoạn 6 — Hoàn thành (2026-12-28)
+- **Đã xong:**
+  - **Cấu hình nhịp trận & dữ liệu mới (`src/data/ages.ts`, `src/data/wildlife.ts`, `src/data/ai.ts`, `src/data/resources.ts`, `src/data/buildings.ts`, `src/data/i18n/index.ts`, `KEHOACH.md`):**
+    - Khởi đầu cả 2 bên: **5 Dân**, **Nhà chính `+8` dân số (`5/8`)**, tăng nhẹ tốc độ khai thác cơ bản `~1.3×` (`Gỗ 0.58/s`, `Quả 0.65/s`, `Vàng 0.58/s`, `Đá 0.52/s`).
+    - Mở rộng tài nguyên Thực & Hệ sinh thái đối xứng: tăng lên **2 cụm bụi quả/bên** (`6` gần + `5` phụ), **1 hồ cá sát bờ đối xứng/bên** (`4` ổ cá `200` Thực/ổ, `0.78/s` ≈ `1.2×` hái quả), **Gà rừng** (`4` con gần TC) & **Vịt đồng** (`4` con ngoài, `100` Thực/con, mổ `0.91/s` ≈ `1.4×` hái quả), và **Sư tử** trung lập (`8` con rải đối xứng vùng giữa cách TC `≥ 15` ô, `45 HP`, `6 Công`, tầm vồ `4.5` ô, dây xích `8` ô, hạ xong để lại `120` Thực).
+    - ESLint (`eslint.config.js`) bổ sung luật cấm `src/ai/**` import Phaser/render/ui/input giống `src/core/**`.
+  - **Lõi Lên Đời 2 & Hệ sinh thái (`src/core/wildlife.ts`, `src/core/resource.ts`, `src/core/building.ts`, `src/core/unit.ts`, `src/core/types.ts`, `src/core/world.ts`):**
+    - Lệnh `advanceAge` / `cancelAdvanceAge` tại Nhà chính (`500 Thực + 200 Vàng`, `60s`, khoá khi Nhà chính đang có hàng đợi sinh dân với thông báo `age_queue_blocked`, chặn sinh dân lúc đang lên đời, huỷ hoàn `100%`, lên xong mở khoá công trình Đời 2, cộng `+10%` máu tối đa + máu hiện tại & `+10%` công cho cả quân đang sống lẫn quân sinh sau, chỉ báo `age_2_reached` cho phe vừa lên đời).
+    - Câu cá ven bờ (giữ nguyên ô nước không đi qua được khi cạn cá), săn Gà/Vịt (`hunt`) tạo xác thịt không chặn đường & dân tự mổ + tự tìm con gần đó; lính đứng yên tuyệt đối không tự bắn Gà/Vịt; Sư tử tự vồ cả người chơi lẫn AI, dân bị vồ tự đánh trả tự vệ, hạ xong rơi xác `120` Thực; bảo toàn 100% tài nguyên (`wildlifeGenerated` trong `getResourceAccounting()`).
+  - **Máy đối thủ AI không gian lận & tự trinh sát (`src/ai/AiController.ts`, `src/ai/index.ts`):**
+    - Chỉ phát `Command` chuẩn qua `world.enqueueCommand`, không cộng tài nguyên ngầm, không đọc thẳng `map.spawns[0]` — tự cử quân trinh sát quét bản đồ qua bộ nhớ tầm nhìn (`AiMemory`, sẵn sàng ghép Fog of War ở GĐ 7).
+    - Tự quản lý kinh tế (Gà/Vịt, Quả, Cá, Gỗ, Vàng, Ruộng Đời 2), xây Nhà dân chủ động, tự lên Đời 2 hợp lệ, xây Trại lính + Trại cung + Chuồng ngựa (+ Tháp canh), phản xạ thủ nhà + sửa Nhà chính (chỉ kéo dân đánh khi hết sạch lính mà Nhà chính bị đánh), và **đánh sang từng đợt quân hỗn hợp ngay từ sau phút thứ 5 (`5 → 8 → 12` quân)**.
+  - **Render, Điều khiển & UI (`WorldEntityRenderer.ts`, `UnitRenderer.ts`, `SelectionController.ts`, `MapScene.ts`, `CommandPanel.ts`, `MapHud.ts`, `index.html`, `src/style.css`, `src/main.ts`):**
+    - Vẽ ổ cá lấp lánh trên nước, xác thịt săn được, Gà/Vịt/Sư tử sắp xếp chiều sâu isometric cùng đơn vị, thanh tiến độ Lên Đời 2 màu vàng trên Nhà chính người chơi (ẩn trên Nhà chính AI).
+    - Chuột phải vào Gà/Vịt/Sư tử để săn/đánh, chuột trái để soi HP & chỉ số; hiện nhãn `Đời 1`/`Đời 2` trên HUD (vẫn gọn 1 hàng `41px` ở `1280×712`), nút **Lên Đời 2** + thanh tiến độ & nút **Huỷ (hoàn 100%)** trong bảng lệnh Nhà chính.
+  - **Unit tests (13 file, 60/60 test pass):**
+    - `tests/core/age.test.ts` (2 bộ test): khoá hàng đợi sinh dân, chặn sinh dân lúc lên đời, huỷ hoàn 100%, thưởng `+10%` HP/ATK & mở công trình Đời 2.
+    - `tests/core/wildlife.test.ts` (4 bộ test): đối xứng `5/8` & hệ sinh thái, câu cá ven bờ, săn Gà/Vịt bảo toàn tài nguyên & lính không bắn Gà/Vịt, Sư tử vồ + dân tự vệ + xác `120` Thực.
+    - `tests/ai/ai.test.ts` (1 bộ test mô phỏng 15 phút): xác nhận AI xây nhà, lên Đời 2, tự trinh sát thấy căn cứ người chơi, phát động đợt tấn công sau phút 5, đánh vào Nhà chính người chơi và **sai số tài nguyên = 0 (không gian lận)**.
+  - **Tự kiểm tra:** `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (**60/60 pass**), `npm run build` (pass).
+  - **Tự kiểm thử trình duyệt (`npm run dev`, viewport `1280×712`):** 0 lỗi console/JS; `#hud-top` gọn 1 hàng (`41px`) có `5/8`, `Đời 1` và `Đầu hàng`; bấm Nhà chính kiểm tra nút `Lên Đời 2` bị khoá + báo `age_queue_blocked` khi đang có hàng đợi Dân, huỷ hàng đợi thì mở khoá lại; bật `10×` để yên hoàn toàn → ~40s thật (~6.5 phút game) quân AI đã trinh sát xong, tràn sang diệt hết 5 dân và đánh tụt HP Nhà chính người chơi (`2400 → 1912 → 776 → 695 → 227 → 0`) → phút ~10.2 game hiện modal `THẤT BẠI` và chụp ảnh nghiệm thu.
+- **Còn lỗi:** Không có. *(Ghi chú minh bạch: trên trình duyệt mới trực tiếp kiểm tra khởi đầu `5/8` + `Đời 1`, khoá nút Lên Đời 2 khi đang sinh dân, hiển thị hồ cá/gà/sư tử, và để AI tự đánh sập Nhà chính người chơi; các luồng chi tiết câu cá cạn, mổ xác Gà/Vịt/Sư tử, dân tự vệ trước Sư tử, hoàn 100% khi huỷ Lên Đời 2 và thưởng `+10%` HP/ATK được kiểm chứng qua unit test tự động ở `tests/core/age.test.ts` và `tests/core/wildlife.test.ts`.)*
+- **Việc tiếp theo:** Giai đoạn 7 — Sương mù 3 trạng thái (Chưa khám phá → Đã khám phá → Đang thấy), Minimap tương tác (bấm/kéo nhảy camera, chuột phải điều quân), phím tắt chọn dân rảnh (`.`) và tạm dừng (`P`).
+
 

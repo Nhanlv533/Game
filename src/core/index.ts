@@ -21,6 +21,7 @@ export {
   createResourceNode,
   distanceToResourceAABB,
   getResourceAdjacentPassableTiles,
+  placeSymmetricFishingPond,
   placeSymmetricResourceCluster,
 } from './resource';
 export type { ClusterSpec, ResourceNode } from './resource';
@@ -38,6 +39,12 @@ export type {
 } from './types';
 export { createUnit } from './unit';
 export type { Unit, UnitState } from './unit';
+export {
+  carcassKindForWildlife,
+  createWildlife,
+  placeSymmetricWildlife,
+} from './wildlife';
+export type { Wildlife, WildlifeState } from './wildlife';
 export { GameWorld } from './world';
 export type {
   InitialMatchOptions,

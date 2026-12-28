@@ -64,6 +64,9 @@ export interface Unit {
   /** Visual slash flash countdown (in ticks) for melee attacks. */
   attackFlashTicks: number;
   attackFlashTarget: GridPos | null;
+  // Stage 6 wildlife hunting / self-defense state
+  targetWildlifeId: number | null;
+  huntingWildlife: boolean;
 }
 
 export function createUnit(
@@ -114,5 +117,7 @@ export function createUnit(
     chaseRepathTicks: 0,
     attackFlashTicks: 0,
     attackFlashTarget: null,
+    targetWildlifeId: null,
+    huntingWildlife: false,
   };
 }

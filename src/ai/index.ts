@@ -1,2 +1,2 @@
-/** Computer opponent AI will be implemented in Stage 6. */
-export {};
+export { AiController } from './AiController';
+export type { AiTelemetry } from './AiController';

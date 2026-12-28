@@ -1,5 +1,15 @@
 export type ResourceType = 'wood' | 'food' | 'gold' | 'stone';
 
+export type ResourceSourceKind =
+  | 'tree'
+  | 'berry'
+  | 'fish'
+  | 'gold'
+  | 'stone'
+  | 'carcass_chicken'
+  | 'carcass_duck'
+  | 'carcass_lion';
+
 export const RESOURCE_TYPES: readonly ResourceType[] = ['wood', 'food', 'gold', 'stone'];
 
 export interface ResourcePool {
@@ -25,32 +35,113 @@ export const RESOURCE_STATS: Record<ResourceType, ResourceNodeStats> = {
   wood: {
     type: 'wood',
     initialAmount: 100,
-    gatherRate: 0.45,
+    gatherRate: 0.58,
     carryCapacity: 10,
     color: 0x8d6e63,
   },
   food: {
     type: 'food',
     initialAmount: 150,
-    gatherRate: 0.5,
+    gatherRate: 0.65,
     carryCapacity: 10,
     color: 0xe74c3c,
   },
   gold: {
     type: 'gold',
     initialAmount: 600,
-    gatherRate: 0.45,
+    gatherRate: 0.58,
     carryCapacity: 10,
     color: 0xf1c40f,
   },
   stone: {
     type: 'stone',
     initialAmount: 450,
-    gatherRate: 0.4,
+    gatherRate: 0.52,
     carryCapacity: 10,
     color: 0xbdc3c7,
   },
 };
+
+export interface ResourceSourceStats {
+  readonly kind: ResourceSourceKind;
+  readonly resourceType: ResourceType;
+  readonly initialAmount: number;
+  readonly gatherRate: number;
+  /** Whether this node blocks unit movement on its tile (true for trees/berries/gold/stone; false for carcasses). */
+  readonly blocksMovement: boolean;
+}
+
+export const RESOURCE_SOURCE_STATS: Record<ResourceSourceKind, ResourceSourceStats> = {
+  tree: {
+    kind: 'tree',
+    resourceType: 'wood',
+    initialAmount: RESOURCE_STATS.wood.initialAmount,
+    gatherRate: RESOURCE_STATS.wood.gatherRate,
+    blocksMovement: true,
+  },
+  berry: {
+    kind: 'berry',
+    resourceType: 'food',
+    initialAmount: RESOURCE_STATS.food.initialAmount,
+    gatherRate: RESOURCE_STATS.food.gatherRate,
+    blocksMovement: true,
+  },
+  fish: {
+    kind: 'fish',
+    resourceType: 'food',
+    initialAmount: 200,
+    gatherRate: 0.78,
+    blocksMovement: true,
+  },
+  gold: {
+    kind: 'gold',
+    resourceType: 'gold',
+    initialAmount: RESOURCE_STATS.gold.initialAmount,
+    gatherRate: RESOURCE_STATS.gold.gatherRate,
+    blocksMovement: true,
+  },
+  stone: {
+    kind: 'stone',
+    resourceType: 'stone',
+    initialAmount: RESOURCE_STATS.stone.initialAmount,
+    gatherRate: RESOURCE_STATS.stone.gatherRate,
+    blocksMovement: true,
+  },
+  carcass_chicken: {
+    kind: 'carcass_chicken',
+    resourceType: 'food',
+    initialAmount: 100,
+    gatherRate: 0.91,
+    blocksMovement: false,
+  },
+  carcass_duck: {
+    kind: 'carcass_duck',
+    resourceType: 'food',
+    initialAmount: 100,
+    gatherRate: 0.91,
+    blocksMovement: false,
+  },
+  carcass_lion: {
+    kind: 'carcass_lion',
+    resourceType: 'food',
+    initialAmount: 120,
+    gatherRate: 0.91,
+    blocksMovement: false,
+  },
+};
+
+export function defaultSourceKindForType(type: ResourceType): ResourceSourceKind {
+  switch (type) {
+    case 'wood':
+      return 'tree';
+    case 'food':
+      return 'berry';
+    case 'gold':
+      return 'gold';
+    case 'stone':
+      return 'stone';
+  }
+}
 
 export const STARTING_RESOURCES: Readonly<ResourcePool> = {
   wood: 200,
@@ -68,10 +159,10 @@ export const RESOURCE_GATHER_CONFIG = {
   autoSearchRadius: 12,
   /** Ticks between checking for a newly vacated gather slot while waiting in queue. */
   waitSlotPollTicks: 10,
-  /** Temporary Stage 3 Player 0 villager count (reverts to 3 in Stage 4 when training is added). */
+  /** Temporary Stage 3 Player 0 villager count (preserved for Stage 3 economy tests). */
   stage3Player0Villagers: 6,
-  /** Standard starting villager count per KEHOACH.md. */
-  standardStartingVillagers: 3,
+  /** Standard starting villager count (5 villagers with TC +8 pop). */
+  standardStartingVillagers: 5,
 } as const;
 
 /**
@@ -85,10 +176,18 @@ export const RESOURCE_GEN_CONFIG = {
   nearWoodCount: 8,
   nearWoodMinDist: 5,
   nearWoodMaxDist: 7,
-  /** Starting berry bush cluster near each TC. */
-  berryCount: 5,
+  /** Primary berry bush cluster near each TC. */
+  berryCount: 6,
   berryMinDist: 4,
   berryMaxDist: 6,
+  /** Secondary berry bush cluster slightly further out for sustained early food. */
+  secondaryBerryCount: 5,
+  secondaryBerryMinDist: 10,
+  secondaryBerryMaxDist: 14,
+  /** Guaranteed symmetric fishing pond per player (water tiles + shore fish spots). */
+  pondMinDist: 10,
+  pondMaxDist: 14,
+  pondFishCount: 4,
   /** Primary & secondary gold mine clusters per player. */
   primaryGoldCount: 4,
   primaryGoldMinDist: 5,

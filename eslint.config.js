@@ -25,7 +25,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['src/core/**/*.ts'],
+    files: ['src/core/**/*.ts', 'src/ai/**/*.ts'],
     rules: {
       'no-restricted-imports': [
         'error',
@@ -33,11 +33,11 @@ export default tseslint.config(
           patterns: [
             {
               group: ['phaser', 'phaser/*'],
-              message: 'src/core must stay pure TypeScript and MUST NOT import Phaser.',
+              message: 'src/core and src/ai must stay pure TypeScript and MUST NOT import Phaser.',
             },
             {
               group: ['../render*', '../ui*', '../input*'],
-              message: 'src/core must not depend on render, ui, or input layers.',
+              message: 'src/core and src/ai must not depend on render, ui, or input layers.',
             },
           ],
         },

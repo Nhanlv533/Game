@@ -1,4 +1,12 @@
-import type { Building, GridPos, PlayerId, ResourceNode, TilePos, Unit } from '../core';
+import type {
+  Building,
+  GridPos,
+  PlayerId,
+  ResourceNode,
+  TilePos,
+  Unit,
+  Wildlife,
+} from '../core';
 import type { BuildingType } from '../data/buildings';
 import { CAMERA_CONFIG, ISO_CONFIG, SELECTION_CONFIG } from '../data/config';
 import { UNIT_STATS } from '../data/units';
@@ -24,12 +32,14 @@ export interface SelectionControllerCallbacks {
   readonly isCameraPanning: () => boolean;
   readonly isSpaceHeld: () => boolean;
   readonly getUnits: () => readonly Unit[];
+  readonly getWildlife: () => readonly Wildlife[];
   readonly getBuildingAtTile: (tx: number, ty: number) => Building | undefined;
   readonly getResourceAtTile: (tx: number, ty: number) => ResourceNode | undefined;
   readonly onSelectionChange: (selectedIds: readonly number[]) => void;
   readonly onSelectedBuildingChange: (buildingId: number | null) => void;
   readonly onSelectedResourceChange: (resourceId: number | null) => void;
   readonly onInspectedEnemyUnitChange: (unitId: number | null) => void;
+  readonly onInspectedWildlifeChange: (wildlifeId: number | null) => void;
   readonly onPlacementModeChange: (buildingType: BuildingType | null) => void;
   readonly onAttackMoveModeChange: (active: boolean) => void;
   readonly onPlaceBuilding: (
@@ -46,7 +56,8 @@ export interface SelectionControllerCallbacks {
     target: GridPos,
     tile: TilePos | null,
     worldPos: WorldPos,
-    enemyUnitId: number | null
+    enemyUnitId: number | null,
+    wildlifeId: number | null
   ) => void;
   readonly onAttackMoveOrder: (
     unitIds: readonly number[],
@@ -85,6 +96,7 @@ export class SelectionController {
   private selectedBuildingId: number | null = null;
   private selectedResourceId: number | null = null;
   private inspectedEnemyUnitId: number | null = null;
+  private inspectedWildlifeId: number | null = null;
   private placementBuildingType: BuildingType | null = null;
   private attackMoveMode = false;
 
@@ -131,6 +143,10 @@ export class SelectionController {
     return this.inspectedEnemyUnitId;
   }
 
+  getInspectedWildlifeId(): number | null {
+    return this.inspectedWildlifeId;
+  }
+
   getPlacementBuildingType(): BuildingType | null {
     return this.placementBuildingType;
   }
@@ -143,7 +159,10 @@ export class SelectionController {
     return this.controlGroups.get(slot) ?? [];
   }
 
-  pruneDeadSelection(aliveUnitIds: ReadonlySet<number>): void {
+  pruneDeadSelection(
+    aliveUnitIds: ReadonlySet<number>,
+    aliveWildlifeIds?: ReadonlySet<number>
+  ): void {
     let changed = false;
     for (const id of Array.from(this.selectedIds)) {
       if (!aliveUnitIds.has(id)) {
@@ -160,6 +179,14 @@ export class SelectionController {
     if (this.inspectedEnemyUnitId !== null && !aliveUnitIds.has(this.inspectedEnemyUnitId)) {
       this.inspectedEnemyUnitId = null;
       this.callbacks.onInspectedEnemyUnitChange(null);
+    }
+    if (
+      aliveWildlifeIds &&
+      this.inspectedWildlifeId !== null &&
+      !aliveWildlifeIds.has(this.inspectedWildlifeId)
+    ) {
+      this.inspectedWildlifeId = null;
+      this.callbacks.onInspectedWildlifeChange(null);
     }
   }
 
@@ -207,6 +234,10 @@ export class SelectionController {
       this.inspectedEnemyUnitId = null;
       this.callbacks.onInspectedEnemyUnitChange(null);
     }
+    if (buildingId !== null && this.inspectedWildlifeId !== null) {
+      this.inspectedWildlifeId = null;
+      this.callbacks.onInspectedWildlifeChange(null);
+    }
     this.cancelBuildPlacement();
     this.cancelAttackMoveMode();
     if (this.selectedBuildingId !== buildingId) {
@@ -227,6 +258,10 @@ export class SelectionController {
     if (resourceId !== null && this.inspectedEnemyUnitId !== null) {
       this.inspectedEnemyUnitId = null;
       this.callbacks.onInspectedEnemyUnitChange(null);
+    }
+    if (resourceId !== null && this.inspectedWildlifeId !== null) {
+      this.inspectedWildlifeId = null;
+      this.callbacks.onInspectedWildlifeChange(null);
     }
     this.cancelBuildPlacement();
     this.cancelAttackMoveMode();
@@ -249,11 +284,40 @@ export class SelectionController {
       this.selectedResourceId = null;
       this.callbacks.onSelectedResourceChange(null);
     }
+    if (unitId !== null && this.inspectedWildlifeId !== null) {
+      this.inspectedWildlifeId = null;
+      this.callbacks.onInspectedWildlifeChange(null);
+    }
     this.cancelBuildPlacement();
     this.cancelAttackMoveMode();
     if (this.inspectedEnemyUnitId !== unitId) {
       this.inspectedEnemyUnitId = unitId;
       this.callbacks.onInspectedEnemyUnitChange(unitId);
+    }
+  }
+
+  selectInspectedWildlife(wildlifeId: number | null): void {
+    if (wildlifeId !== null && this.selectedIds.size > 0) {
+      this.selectedIds.clear();
+      this.emitSelection();
+    }
+    if (wildlifeId !== null && this.selectedBuildingId !== null) {
+      this.selectedBuildingId = null;
+      this.callbacks.onSelectedBuildingChange(null);
+    }
+    if (wildlifeId !== null && this.selectedResourceId !== null) {
+      this.selectedResourceId = null;
+      this.callbacks.onSelectedResourceChange(null);
+    }
+    if (wildlifeId !== null && this.inspectedEnemyUnitId !== null) {
+      this.inspectedEnemyUnitId = null;
+      this.callbacks.onInspectedEnemyUnitChange(null);
+    }
+    this.cancelBuildPlacement();
+    this.cancelAttackMoveMode();
+    if (this.inspectedWildlifeId !== wildlifeId) {
+      this.inspectedWildlifeId = wildlifeId;
+      this.callbacks.onInspectedWildlifeChange(wildlifeId);
     }
   }
 
@@ -275,6 +339,10 @@ export class SelectionController {
     if (this.inspectedEnemyUnitId !== null) {
       this.inspectedEnemyUnitId = null;
       this.callbacks.onInspectedEnemyUnitChange(null);
+    }
+    if (this.inspectedWildlifeId !== null) {
+      this.inspectedWildlifeId = null;
+      this.callbacks.onInspectedWildlifeChange(null);
     }
   }
 
@@ -358,12 +426,14 @@ export class SelectionController {
 
       if (this.selectedIds.size > 0) {
         const enemyUnit = this.pickUnitAtScreen(pt.sx, pt.sy, view, 'enemy');
+        const wildlife = enemyUnit ? null : this.pickWildlifeAtScreen(pt.sx, pt.sy, view);
         this.callbacks.onRightClickOrder(
           Array.from(this.selectedIds),
           clampedGrid,
           tile,
           markerWorld,
-          enemyUnit?.id ?? null
+          enemyUnit?.id ?? null,
+          wildlife?.id ?? null
         );
         return;
       }
@@ -598,6 +668,10 @@ export class SelectionController {
       this.inspectedEnemyUnitId = null;
       this.callbacks.onInspectedEnemyUnitChange(null);
     }
+    if (this.inspectedWildlifeId !== null) {
+      this.inspectedWildlifeId = null;
+      this.callbacks.onInspectedWildlifeChange(null);
+    }
 
     this.selectedIds.clear();
     let sumX = 0;
@@ -633,6 +707,26 @@ export class SelectionController {
     const stats = UNIT_STATS[unit.type];
     const screen = worldToScreen(world.wx, world.wy - stats.visualHeight * 0.42, view);
     return screen;
+  }
+
+  private pickWildlifeAtScreen(sx: number, sy: number, view: CameraView): Wildlife | null {
+    const animals = this.callbacks.getWildlife();
+    const pickRadius = Math.max(12, SELECTION_CONFIG.pickRadiusPx * 0.85 * Math.min(1.4, Math.max(0.75, view.zoom)));
+    let best: Wildlife | null = null;
+    let bestDist = pickRadius;
+
+    for (const animal of animals) {
+      if (animal.hp <= 0) continue;
+      const world = gridToWorld(animal.x, animal.y, ISO_CONFIG);
+      const centerYOffset = animal.kind === 'lion' ? 6 : 4;
+      const anchor = worldToScreen(world.wx, world.wy - centerYOffset, view);
+      const dist = Math.hypot(anchor.sx - sx, anchor.sy - sy);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = animal;
+      }
+    }
+    return best;
   }
 
   private pickAnyBuilding(sx: number, sy: number, view: CameraView): Building | null {
@@ -703,6 +797,12 @@ export class SelectionController {
           return;
         }
 
+        const clickedWildlife = this.pickWildlifeAtScreen(sx, sy, view);
+        if (clickedWildlife) {
+          this.selectInspectedWildlife(clickedWildlife.id);
+          return;
+        }
+
         const clickedBuilding = this.pickAnyBuilding(sx, sy, view);
         if (clickedBuilding) {
           this.selectBuilding(clickedBuilding.id);
@@ -720,7 +820,7 @@ export class SelectionController {
       return;
     }
 
-    // Selecting own unit(s) clears building, resource & inspected enemy selection
+    // Selecting own unit(s) clears building, resource, inspected enemy & wildlife selection
     if (this.selectedBuildingId !== null) {
       this.selectedBuildingId = null;
       this.callbacks.onSelectedBuildingChange(null);
@@ -732,6 +832,10 @@ export class SelectionController {
     if (this.inspectedEnemyUnitId !== null) {
       this.inspectedEnemyUnitId = null;
       this.callbacks.onInspectedEnemyUnitChange(null);
+    }
+    if (this.inspectedWildlifeId !== null) {
+      this.inspectedWildlifeId = null;
+      this.callbacks.onInspectedWildlifeChange(null);
     }
 
     const now = performance.now();
@@ -814,6 +918,10 @@ export class SelectionController {
       if (this.inspectedEnemyUnitId !== null) {
         this.inspectedEnemyUnitId = null;
         this.callbacks.onInspectedEnemyUnitChange(null);
+      }
+      if (this.inspectedWildlifeId !== null) {
+        this.inspectedWildlifeId = null;
+        this.callbacks.onInspectedWildlifeChange(null);
       }
     }
 

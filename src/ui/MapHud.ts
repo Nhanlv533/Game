@@ -5,11 +5,12 @@ import type {
   PopulationInfo,
   ResourceNode,
   Unit,
+  Wildlife,
 } from '../core';
 import { BUILDING_CONFIG } from '../data/buildings';
 import { SIMULATION_CONFIG } from '../data/config';
 import { DEFAULT_LOCALE, t, type Locale, type TranslationKey } from '../data/i18n';
-import { STARTING_RESOURCES, type ResourcePool } from '../data/resources';
+import { RESOURCE_GATHER_CONFIG, STARTING_RESOURCES, type ResourcePool } from '../data/resources';
 import type { SelectionBoxRect } from '../input';
 import type { HoverTileInfo } from '../render/MapScene';
 
@@ -30,16 +31,23 @@ export interface MapHudCallbacks {
 export class MapHud {
   private locale: Locale = DEFAULT_LOCALE;
   private resources: Readonly<ResourcePool> = STARTING_RESOURCES;
-  private population: PopulationInfo = { used: 3, cap: 5, maxCap: BUILDING_CONFIG.maxPopulation };
+  private population: PopulationInfo = {
+    used: RESOURCE_GATHER_CONFIG.standardStartingVillagers,
+    cap: 8,
+    maxCap: BUILDING_CONFIG.maxPopulation,
+  };
+  private playerAge: 1 | 2 = 1;
   private selectedUnits: readonly Unit[] = [];
   private selectedBuilding: Building | null = null;
   private selectedResource: ResourceNode | null = null;
   private inspectedEnemyUnit: Unit | null = null;
+  private inspectedWildlife: Wildlife | null = null;
   private matchOutcome: MatchOutcome = { status: 'playing', winner: null, reason: null };
   private hoverInfo: HoverTileInfo = {
     tile: null,
     terrain: null,
     resourceType: null,
+    resourceSourceKind: null,
     buildingType: null,
     pointerInsideCanvas: false,
   };
@@ -59,6 +67,7 @@ export class MapHud {
   private readonly stoneValueEl: HTMLElement | null;
   private readonly popLabelEl: HTMLElement | null;
   private readonly popValueEl: HTMLElement | null;
+  private readonly agePillEl: HTMLElement | null;
 
   private readonly unitsLabelEl: HTMLElement | null;
   private readonly unitsValueEl: HTMLElement | null;
@@ -98,6 +107,7 @@ export class MapHud {
     this.stoneValueEl = document.getElementById('res-stone-value');
     this.popLabelEl = document.getElementById('res-pop-label');
     this.popValueEl = document.getElementById('res-pop-value');
+    this.agePillEl = document.getElementById('res-age-pill');
 
     this.unitsLabelEl = document.getElementById('hud-units-label');
     this.unitsValueEl = document.getElementById('hud-units-value');
@@ -158,6 +168,11 @@ export class MapHud {
     this.renderPopulation();
   }
 
+  setPlayerAge(age: 1 | 2): void {
+    this.playerAge = age;
+    this.renderAge();
+  }
+
   setSelectedUnits(units: readonly Unit[]): void {
     this.selectedUnits = units;
     this.renderSelectionSummary();
@@ -175,6 +190,11 @@ export class MapHud {
 
   setInspectedEnemyUnit(unit: Unit | null): void {
     this.inspectedEnemyUnit = unit;
+    this.renderSelectionSummary();
+  }
+
+  setInspectedWildlife(animal: Wildlife | null): void {
+    this.inspectedWildlife = animal;
     this.renderSelectionSummary();
   }
 
@@ -198,7 +218,7 @@ export class MapHud {
         this.toastEl.dataset.visible = 'false';
       }
       this.toastTimeoutId = null;
-    }, 2800);
+    }, 3200);
   }
 
   setSelectionBox(box: SelectionBoxRect | null): void {
@@ -253,6 +273,7 @@ export class MapHud {
 
     this.renderResources();
     this.renderPopulation();
+    this.renderAge();
     this.renderSelectionSummary();
     this.renderHover();
     this.renderCamera();
@@ -272,6 +293,12 @@ export class MapHud {
     if (!this.popValueEl) return;
     this.popValueEl.textContent = `${this.population.used}/${this.population.cap}`;
     this.popValueEl.dataset.capped = String(this.population.used >= this.population.cap);
+  }
+
+  private renderAge(): void {
+    if (!this.agePillEl) return;
+    this.agePillEl.textContent = t(this.playerAge >= 2 ? 'age2Label' : 'age1Label', this.locale);
+    this.agePillEl.dataset.age = String(this.playerAge);
   }
 
   private renderSelectionSummary(): void {
@@ -305,8 +332,16 @@ export class MapHud {
       return;
     }
 
+    if (this.inspectedWildlife) {
+      this.unitsValueEl.textContent = t(
+        `wildlife_${this.inspectedWildlife.kind}` as TranslationKey,
+        this.locale
+      );
+      return;
+    }
+
     if (this.selectedResource) {
-      const label = t(`resource_${this.selectedResource.type}` as TranslationKey, this.locale);
+      const label = t(`source_${this.selectedResource.sourceKind}` as TranslationKey, this.locale);
       this.unitsValueEl.textContent = `${label} (${this.selectedResource.remaining})`;
       return;
     }
@@ -359,6 +394,8 @@ export class MapHud {
     let label: string;
     if (this.hoverInfo.buildingType) {
       label = t(`building_${this.hoverInfo.buildingType}` as TranslationKey, this.locale);
+    } else if (this.hoverInfo.resourceSourceKind) {
+      label = t(`source_${this.hoverInfo.resourceSourceKind}` as TranslationKey, this.locale);
     } else if (this.hoverInfo.resourceType) {
       label = t(`resource_${this.hoverInfo.resourceType}` as TranslationKey, this.locale);
     } else {

@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import type { Projectile, Unit } from '../core';
+import type { Projectile, Unit, Wildlife } from '../core';
 import { ISO_CONFIG, SELECTION_CONFIG } from '../data/config';
 import { RESOURCE_STATS } from '../data/resources';
 import { PLAYER_COLORS, UNIT_STATS } from '../data/units';
@@ -34,7 +34,9 @@ export class UnitRenderer {
     selectedIds: ReadonlySet<number>,
     deltaMs: number,
     projectiles: readonly Projectile[] = [],
-    inspectedEnemyUnitId: number | null = null
+    inspectedEnemyUnitId: number | null = null,
+    wildlife: readonly Wildlife[] = [],
+    inspectedWildlifeId: number | null = null
   ): void {
     this.animTimeMs += deltaMs;
     this.graphics.clear();
@@ -42,16 +44,33 @@ export class UnitRenderer {
 
     this.drawMoveMarkers(deltaMs);
 
-    // Depth sort back-to-front by isometric depth (x + y), breaking ties by unit id
-    const sorted = [...units].sort((a, b) => {
-      const da = a.x + a.y;
-      const db = b.x + b.y;
-      if (da !== db) return da - db;
-      return a.id - b.id;
-    });
+    // Depth sort units and wildlife back-to-front by isometric depth (x + y)
+    const renderItems: {
+      readonly depth: number;
+      readonly tie: number;
+      readonly unit?: Unit;
+      readonly animal?: Wildlife;
+    }[] = [];
 
-    for (const unit of sorted) {
-      this.drawUnit(unit, selectedIds.has(unit.id), unit.id === inspectedEnemyUnitId);
+    for (const unit of units) {
+      renderItems.push({ depth: unit.x + unit.y, tie: unit.id, unit });
+    }
+    for (const animal of wildlife) {
+      renderItems.push({ depth: animal.x + animal.y, tie: animal.id + 1_000_000, animal });
+    }
+
+    renderItems.sort((a, b) => (a.depth !== b.depth ? a.depth - b.depth : a.tie - b.tie));
+
+    for (const item of renderItems) {
+      if (item.unit) {
+        this.drawUnit(
+          item.unit,
+          selectedIds.has(item.unit.id),
+          item.unit.id === inspectedEnemyUnitId
+        );
+      } else if (item.animal) {
+        this.drawWildlife(item.animal, item.animal.id === inspectedWildlifeId);
+      }
     }
 
     for (const projectile of projectiles) {
@@ -301,5 +320,103 @@ export class UnitRenderer {
 
     g.fillStyle(palette.secondary, 1);
     g.fillCircle(x, y - h + 1, 3.8);
+  }
+
+  private drawWildlife(animal: Wildlife, isInspected: boolean): void {
+    const pos = gridToWorld(animal.x, animal.y, ISO_CONFIG);
+    const g = this.graphics;
+    const fx = this.fxGraphics;
+
+    const bob =
+      animal.state === 'wandering' || animal.state === 'chasing' || animal.state === 'returning'
+        ? Math.sin(this.animTimeMs * 0.016 + animal.id) * 1.2
+        : 0;
+    const x = pos.wx;
+    const y = pos.wy + bob;
+
+    if (animal.kind === 'lion') {
+      // Ground shadow
+      g.fillStyle(0x000000, 0.28);
+      g.fillEllipse(x, pos.wy + 1, 20, 10);
+
+      if (isInspected) {
+        g.lineStyle(2, 0xff9f43, 0.95);
+        g.strokeEllipse(x, pos.wy, 24, 12);
+      }
+
+      // Lion body (golden tawny)
+      g.fillStyle(0xd4943a, 1);
+      g.fillRoundedRect(x - 8, y - 9, 15, 7, 3);
+      g.lineStyle(1, 0x6e4214, 1);
+      g.strokeRoundedRect(x - 8, y - 9, 15, 7, 3);
+
+      // Tail
+      g.lineStyle(1.6, 0xb87324, 1);
+      g.lineBetween(x - 8, y - 7, x - 12, y - 11);
+
+      // Dark amber mane + head
+      g.fillStyle(0x783f12, 1);
+      g.fillCircle(x + 6, y - 8, 5.2);
+      g.fillStyle(0xe5a94c, 1);
+      g.fillCircle(x + 7, y - 8, 3.3);
+
+      // Claw slash flash
+      if (animal.attackFlashTicks > 0 && animal.attackFlashTarget) {
+        const tgt = gridToWorld(animal.attackFlashTarget.x, animal.attackFlashTarget.y, ISO_CONFIG);
+        const mx = (x + tgt.wx) * 0.5;
+        const my = (y - 5 + tgt.wy - 6) * 0.5;
+        fx.lineStyle(2.2, 0xff7675, 0.92);
+        fx.lineBetween(mx - 6, my - 4, mx + 6, my + 4);
+        fx.lineBetween(mx - 5, my + 4, mx + 5, my - 4);
+      }
+
+      // HP bar when damaged or inspected
+      if (isInspected || animal.hp < animal.maxHp) {
+        const ratio = Math.max(0, Math.min(1, animal.hp / animal.maxHp));
+        const barW = 20;
+        const barH = 3;
+        const bx = x - barW * 0.5;
+        const by = y - 18;
+        fx.fillStyle(0x111827, 0.88);
+        fx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+        fx.fillStyle(0xff9f43, 1);
+        fx.fillRect(bx, by, barW * ratio, barH);
+      }
+      return;
+    }
+
+    // Chicken or Duck
+    g.fillStyle(0x000000, 0.22);
+    g.fillEllipse(x, pos.wy + 1, 12, 6);
+
+    if (isInspected) {
+      g.lineStyle(1.8, 0xf7dc6f, 0.95);
+      g.strokeEllipse(x, pos.wy, 16, 8);
+    }
+
+    if (animal.kind === 'chicken') {
+      // Fluffy white body
+      g.fillStyle(0xf8f9fa, 1);
+      g.fillEllipse(x, y - 4, 10, 7);
+      g.lineStyle(1, 0x95a5a6, 0.85);
+      g.strokeEllipse(x, y - 4, 10, 7);
+      // Head, red comb & orange beak
+      g.fillStyle(0xffffff, 1);
+      g.fillCircle(x + 4, y - 7, 2.8);
+      g.fillStyle(0xe74c3c, 1);
+      g.fillCircle(x + 4, y - 10, 1.7);
+      g.fillStyle(0xf39c12, 1);
+      g.fillTriangle(x + 6.5, y - 7.5, x + 9.2, y - 6.8, x + 6.5, y - 6);
+    } else {
+      // Duck: warm brown body, emerald head, yellow bill
+      g.fillStyle(0xa67c52, 1);
+      g.fillEllipse(x, y - 4, 11, 6.5);
+      g.lineStyle(1, 0x5d4037, 0.85);
+      g.strokeEllipse(x, y - 4, 11, 6.5);
+      g.fillStyle(0x1e8449, 1);
+      g.fillCircle(x + 4.5, y - 7.5, 2.9);
+      g.fillStyle(0xf1c40f, 1);
+      g.fillRect(x + 7, y - 8, 3.2, 1.8);
+    }
   }
 }

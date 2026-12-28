@@ -1,4 +1,10 @@
-import { RESOURCE_GEN_CONFIG, RESOURCE_STATS, type ResourceType } from '../data/resources';
+import {
+  RESOURCE_GEN_CONFIG,
+  RESOURCE_SOURCE_STATS,
+  defaultSourceKindForType,
+  type ResourceSourceKind,
+  type ResourceType,
+} from '../data/resources';
 import type { GameMap } from './map';
 import type { SeededRng } from './rng';
 import type { GridPos, TilePos } from './types';
@@ -6,9 +12,12 @@ import type { GridPos, TilePos } from './types';
 export interface ResourceNode {
   readonly id: number;
   readonly type: ResourceType;
+  readonly sourceKind: ResourceSourceKind;
   readonly tx: number;
   readonly ty: number;
   readonly initialAmount: number;
+  readonly gatherRate: number;
+  readonly blocksMovement: boolean;
   remaining: number;
 }
 
@@ -17,15 +26,21 @@ export function createResourceNode(
   type: ResourceType,
   tx: number,
   ty: number,
-  amount: number = RESOURCE_STATS[type].initialAmount
+  amount?: number,
+  sourceKind: ResourceSourceKind = defaultSourceKindForType(type)
 ): ResourceNode {
+  const sourceStats = RESOURCE_SOURCE_STATS[sourceKind];
+  const resolvedAmount = amount ?? sourceStats.initialAmount;
   return {
     id,
     type,
+    sourceKind,
     tx,
     ty,
-    initialAmount: amount,
-    remaining: amount,
+    initialAmount: resolvedAmount,
+    gatherRate: sourceStats.gatherRate,
+    blocksMovement: sourceStats.blocksMovement,
+    remaining: resolvedAmount,
   };
 }
 
@@ -36,12 +51,12 @@ export function distanceToResourceAABB(x: number, y: number, node: ResourceNode)
   return Math.hypot(x - clampedX, y - clampedY);
 }
 
-/** Returns all passable 8-neighbor tiles immediately surrounding a 1x1 resource node. */
+/** Returns all passable 8-neighbor tiles immediately surrounding a 1x1 resource node (plus own tile if non-blocking carcass). */
 export function getResourceAdjacentPassableTiles(map: GameMap, node: ResourceNode): TilePos[] {
   const result: TilePos[] = [];
   for (let dy = -1; dy <= 1; dy += 1) {
     for (let dx = -1; dx <= 1; dx += 1) {
-      if (dx === 0 && dy === 0) continue;
+      if (dx === 0 && dy === 0 && node.blocksMovement) continue;
       const tx = node.tx + dx;
       const ty = node.ty + dy;
       if (map.isPassable(tx, ty)) {
@@ -159,4 +174,86 @@ export function placeSymmetricResourceCluster(
   }
 
   return placed.length;
+}
+
+/**
+ * Carves one symmetric shallow fishing pond (2x2 water + 1-tile passable grass ring around it)
+ * at pondMinDist..pondMaxDist from each Town Center, then populates shore fish spots on those
+ * water tiles so villagers can fish directly from the bank.
+ */
+export function placeSymmetricFishingPond(
+  map: GameMap,
+  tc0Center: GridPos,
+  tc1Center: GridPos,
+  angleRad: number,
+  rng: SeededRng,
+  onPlaceFish: (tx: number, ty: number) => void
+): number {
+  const pondOffsets: readonly (readonly [number, number])[] = [
+    [0, 0],
+    [1, 0],
+    [0, 1],
+    [1, 1],
+  ];
+
+  const isValidPondOrigin = (ox: number, oy: number): boolean => {
+    // Check 4x4 padded area (the 2x2 pond + 1-tile grass shoreline ring) on both sides
+    for (let dy = -1; dy <= 2; dy += 1) {
+      for (let dx = -1; dx <= 2; dx += 1) {
+        const tx = ox + dx;
+        const ty = oy + dy;
+        const mx = map.width - 1 - tx;
+        const my = map.height - 1 - ty;
+        if (tx < 2 || tx >= map.width - 2 || ty < 2 || ty >= map.height - 2) return false;
+        if (mx < 2 || mx >= map.width - 2 || my < 2 || my >= map.height - 2) return false;
+        if (!map.isPassable(tx, ty) || !map.isPassable(mx, my)) return false;
+        const d0 = Math.hypot(tx + 0.5 - tc0Center.x, ty + 0.5 - tc0Center.y);
+        const d1 = Math.hypot(tx + 0.5 - tc1Center.x, ty + 0.5 - tc1Center.y);
+        if (d0 < 7 || d1 < 7) return false;
+      }
+    }
+    return true;
+  };
+
+  let origin: TilePos | null = null;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const spread = attempt < 18 ? 0.5 : Math.PI;
+    const angle = angleRad + rng.nextFloat(-spread, spread);
+    const dist = rng.nextFloat(
+      RESOURCE_GEN_CONFIG.pondMinDist,
+      RESOURCE_GEN_CONFIG.pondMaxDist + (attempt > 30 ? 3 : 0)
+    );
+    const ox = Math.round(tc0Center.x + Math.cos(angle) * dist - 1);
+    const oy = Math.round(tc0Center.y + Math.sin(angle) * dist - 1);
+    if (isValidPondOrigin(ox, oy)) {
+      origin = { tx: ox, ty: oy };
+      break;
+    }
+  }
+
+  if (!origin) {
+    return 0;
+  }
+
+  const pondTiles0: TilePos[] = [];
+  for (const [dx, dy] of pondOffsets) {
+    const tx = origin.tx + dx;
+    const ty = origin.ty + dy;
+    const mx = map.width - 1 - tx;
+    const my = map.height - 1 - ty;
+    map.setTerrain(tx, ty, 'water');
+    map.setTerrain(mx, my, 'water');
+    pondTiles0.push({ tx, ty });
+  }
+
+  const fishCount = Math.min(RESOURCE_GEN_CONFIG.pondFishCount, pondTiles0.length);
+  for (let i = 0; i < fishCount; i += 1) {
+    const t = pondTiles0[i]!;
+    const mx = map.width - 1 - t.tx;
+    const my = map.height - 1 - t.ty;
+    onPlaceFish(t.tx, t.ty);
+    onPlaceFish(mx, my);
+  }
+
+  return fishCount;
 }

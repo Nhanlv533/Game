@@ -42,6 +42,10 @@ export interface Building {
   repairCostRemainder: ResourcePool;
   /** Seconds remaining until a defensive building (Tower) can fire again. */
   attackCooldown: number;
+  /** True while this Town Center is researching Age 2. */
+  ageResearchActive: boolean;
+  /** Progress in [0, 1] for Age 2 research at this Town Center. */
+  ageResearchProgress: number;
 }
 
 export function createBuilding(
@@ -75,6 +79,8 @@ export function createBuilding(
     assignedFarmerId: null,
     repairCostRemainder: createEmptyResourcePool(),
     attackCooldown: 0,
+    ageResearchActive: false,
+    ageResearchProgress: 0,
   };
 }
 

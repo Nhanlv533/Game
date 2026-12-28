@@ -71,7 +71,7 @@ export const BUILDING_STATS: Record<BuildingType, BuildingStats> = {
     cost: { wood: 275, food: 0, gold: 0, stone: 100 },
     maxHp: 2400,
     buildTimeSec: 60,
-    populationBonus: 5,
+    populationBonus: 8,
     requiredAge: 2,
     isDropoff: true,
     walkable: false,

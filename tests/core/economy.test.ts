@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { GameMap, generateMap, type TerrainType } from '../../src/core/map';
 import { findPath } from '../../src/core/pathfinding';
 import { GameWorld } from '../../src/core/world';
-import { RESOURCE_TYPES, STARTING_RESOURCES } from '../../src/data/resources';
+import {
+  RESOURCE_GATHER_CONFIG,
+  RESOURCE_TYPES,
+  STARTING_RESOURCES,
+} from '../../src/data/resources';
 
 const DT_SEC = 1 / 20;
 
@@ -64,10 +68,14 @@ describe('Stage 3 Economy: resources, gathering, dropoff, depletion, and conserv
     const world = new GameWorld(map, 20260101);
     world.setupInitialMatch();
 
-    // Both players start with 1 Town Center (3x3), 3 villagers, and exact starting stockpiles
+    // Both players start with 1 Town Center (3x3), standard starting villagers (5), and exact starting stockpiles
     expect(world.getBuildings().length).toBe(2);
-    expect(world.getUnits().filter((u) => u.playerId === 0).length).toBe(3);
-    expect(world.getUnits().filter((u) => u.playerId === 1).length).toBe(3);
+    expect(world.getUnits().filter((u) => u.playerId === 0).length).toBe(
+      RESOURCE_GATHER_CONFIG.standardStartingVillagers
+    );
+    expect(world.getUnits().filter((u) => u.playerId === 1).length).toBe(
+      RESOURCE_GATHER_CONFIG.standardStartingVillagers
+    );
     expect(world.getPlayerResources(0)).toEqual(STARTING_RESOURCES);
     expect(world.getPlayerResources(1)).toEqual(STARTING_RESOURCES);
 

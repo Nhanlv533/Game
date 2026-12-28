@@ -21,7 +21,9 @@ export type NotificationCode =
   | 'placement_blocked'
   | 'queue_full'
   | 'requires_age_2'
-  | 'farm_occupied';
+  | 'farm_occupied'
+  | 'age_queue_blocked'
+  | 'age_2_reached';
 
 export interface GameNotification {
   readonly playerId: PlayerId;
@@ -45,6 +47,7 @@ export type Command =
   | { readonly type: 'attackMove'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly target: GridPos }
   | { readonly type: 'stop'; readonly playerId: PlayerId; readonly unitIds: readonly number[] }
   | { readonly type: 'gather'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly resourceId: number }
+  | { readonly type: 'hunt'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly wildlifeId: number }
   | { readonly type: 'dropoff'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly buildingId: number }
   | {
       readonly type: 'build';
@@ -69,11 +72,13 @@ export type Command =
       readonly resourceId?: number | null;
     }
   | { readonly type: 'advanceAge'; readonly playerId: PlayerId; readonly buildingId: number }
+  | { readonly type: 'cancelAdvanceAge'; readonly playerId: PlayerId; readonly buildingId: number }
   | {
       readonly type: 'attack';
       readonly playerId: PlayerId;
       readonly unitIds: readonly number[];
       readonly targetUnitId?: number;
       readonly targetBuildingId?: number;
+      readonly targetWildlifeId?: number;
     }
   | { readonly type: 'surrender'; readonly playerId: PlayerId };

@@ -1,3 +1,4 @@
+import { AGE_2_CONFIG } from '../data/ages';
 import { BUILDING_CONFIG, BUILD_MENU_ORDER, BUILDING_STATS, type BuildingType } from '../data/buildings';
 import { TOWER_COMBAT_STATS } from '../data/combat';
 import { DEFAULT_LOCALE, t, type Locale, type TranslationKey } from '../data/i18n';
@@ -12,6 +13,8 @@ export interface CommandPanelCallbacks {
   readonly onTrainUnit: (buildingId: number, unitType: UnitType) => void;
   readonly onCancelTrain: (buildingId: number, queueIndex: number) => void;
   readonly onCancelConstruction: (buildingId: number) => void;
+  readonly onAdvanceAge: (buildingId: number) => void;
+  readonly onCancelAdvanceAge: (buildingId: number) => void;
 }
 
 const RESOURCE_SHORT_VI: Record<ResourceType, string> = {
@@ -59,6 +62,7 @@ export class CommandPanel {
   // Live-patched element refs so ticking HP/progress never destroys clickable buttons
   private hpEl: HTMLElement | null = null;
   private buildStatusEl: HTMLElement | null = null;
+  private ageStatusEl: HTMLElement | null = null;
   private progressFillEl: HTMLElement | null = null;
   private farmFoodEl: HTMLElement | null = null;
   private resRemainingEl: HTMLElement | null = null;
@@ -104,7 +108,8 @@ export class CommandPanel {
               .map((u) => (canAfford(st.resources, UNIT_STATS[u].cost) ? '1' : '0'))
               .join('')
           : '';
-      return `building|${this.locale}|${b.id}|${b.playerId}|${b.type}|${b.isComplete ? 1 : 0}|${b.trainQueue.join(',')}|${b.pausedByPopCap ? 1 : 0}|${trainAffordBits}`;
+      const ageAfford = b.playerId === 0 && canAfford(st.resources, AGE_2_CONFIG.cost) ? 1 : 0;
+      return `building|${this.locale}|${b.id}|${b.playerId}|${b.type}|${b.isComplete ? 1 : 0}|${b.trainQueue.join(',')}|${b.pausedByPopCap ? 1 : 0}|${b.ageResearchActive ? 1 : 0}|${st.playerAge}|${st.isAdvancingAge ? 1 : 0}|${ageAfford}|${trainAffordBits}`;
     }
 
     const enemy = st.inspectedEnemyUnit;
@@ -112,9 +117,14 @@ export class CommandPanel {
       return `enemyUnit|${this.locale}|${enemy.id}|${enemy.type}`;
     }
 
+    const animal = st.inspectedWildlife;
+    if (animal) {
+      return `wildlife|${this.locale}|${animal.id}|${animal.kind}`;
+    }
+
     const r = st.selectedResource;
     if (r) {
-      return `resource|${this.locale}|${r.id}|${r.type}`;
+      return `resource|${this.locale}|${r.id}|${r.sourceKind}`;
     }
 
     return 'empty';
@@ -136,6 +146,7 @@ export class CommandPanel {
       this.lastStructureKey = structureKey;
       this.hpEl = null;
       this.buildStatusEl = null;
+      this.ageStatusEl = null;
       this.progressFillEl = null;
       this.farmFoodEl = null;
       this.resRemainingEl = null;
@@ -163,6 +174,12 @@ export class CommandPanel {
       if (st.inspectedEnemyUnit) {
         root.style.display = 'flex';
         this.renderEnemyUnitPanel(root, st);
+        return;
+      }
+
+      if (st.inspectedWildlife) {
+        root.style.display = 'flex';
+        this.renderWildlifePanel(root, st);
         return;
       }
 
@@ -218,6 +235,18 @@ export class CommandPanel {
       return;
     }
 
+    const animal = st.inspectedWildlife;
+    if (animal) {
+      if (this.hpEl) {
+        this.hpEl.textContent = `HP ${Math.ceil(animal.hp)}/${animal.maxHp}`;
+      }
+      if (this.progressFillEl) {
+        const pct = Math.max(0, Math.min(100, (animal.hp / animal.maxHp) * 100));
+        this.progressFillEl.style.width = `${pct}%`;
+      }
+      return;
+    }
+
     const node = st.selectedResource;
     if (node) {
       if (this.resBadgeEl) {
@@ -266,6 +295,17 @@ export class CommandPanel {
       return;
     }
 
+    if (building.ageResearchActive) {
+      const pct = Math.floor(building.ageResearchProgress * 100);
+      if (this.ageStatusEl) {
+        this.ageStatusEl.textContent = t('panelAdvancingAge', this.locale, { pct });
+      }
+      if (this.progressFillEl) {
+        this.progressFillEl.style.width = `${Math.max(3, pct)}%`;
+      }
+      return;
+    }
+
     if (building.type === 'farm' && this.farmFoodEl) {
       this.farmFoodEl.textContent = `${t('resource_food', this.locale)}: ${building.farmFoodRemaining}/${BUILDING_CONFIG.farmFoodAmount}`;
       return;
@@ -293,7 +333,7 @@ export class CommandPanel {
 
     const title = document.createElement('span');
     title.className = 'cmd-title';
-    title.textContent = t(`resource_${node.type}` as TranslationKey, this.locale);
+    title.textContent = t(`source_${node.sourceKind}` as TranslationKey, this.locale);
     titleWrap.appendChild(title);
     header.appendChild(titleWrap);
 
@@ -328,6 +368,69 @@ export class CommandPanel {
     const hint = document.createElement('div');
     hint.className = 'cmd-rally-hint';
     hint.textContent = `(${node.tx}, ${node.ty}) • ${t('panelResourceHint', this.locale)}`;
+    root.appendChild(hint);
+  }
+
+  private renderWildlifePanel(root: HTMLElement, st: CommandPanelSyncState): void {
+    const animal = st.inspectedWildlife!;
+    root.replaceChildren();
+
+    const header = document.createElement('div');
+    header.className = 'cmd-header';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'cmd-title-row';
+
+    const title = document.createElement('span');
+    title.className = 'cmd-title';
+    title.textContent = t(`wildlife_${animal.kind}` as TranslationKey, this.locale);
+    titleWrap.appendChild(title);
+
+    const badge = document.createElement('span');
+    badge.className = animal.aggressive ? 'cmd-predator-badge' : 'cmd-wildlife-badge';
+    badge.textContent = t(
+      animal.aggressive ? 'wildlifePredatorTag' : 'wildlifeNeutralTag',
+      this.locale
+    );
+    titleWrap.appendChild(badge);
+    header.appendChild(titleWrap);
+
+    const hpSpan = document.createElement('span');
+    hpSpan.className = animal.aggressive ? 'cmd-hp cmd-hp-enemy' : 'cmd-hp';
+    hpSpan.textContent = `HP ${Math.ceil(animal.hp)}/${animal.maxHp}`;
+    this.hpEl = hpSpan;
+    header.appendChild(hpSpan);
+
+    root.appendChild(header);
+
+    const barWrap = document.createElement('div');
+    barWrap.className = 'cmd-progress-track';
+    const barFill = document.createElement('div');
+    barFill.className = animal.aggressive
+      ? 'cmd-progress-fill cmd-progress-hp-enemy'
+      : 'cmd-progress-fill cmd-progress-hp';
+    barFill.style.width = `${Math.max(0, Math.min(100, (animal.hp / animal.maxHp) * 100))}%`;
+    this.progressFillEl = barFill;
+    barWrap.appendChild(barFill);
+    root.appendChild(barWrap);
+
+    if (animal.aggressive) {
+      const statsEl = document.createElement('div');
+      statsEl.className = 'cmd-subtext';
+      statsEl.textContent = t('panelStatsLine', this.locale, {
+        attack: animal.attack,
+        range: animal.range,
+      });
+      root.appendChild(statsEl);
+    }
+
+    const hint = document.createElement('div');
+    hint.className = 'cmd-rally-hint';
+    hint.textContent = t(
+      animal.aggressive ? 'panelWildlifePredatorHint' : 'panelWildlifeHuntHint',
+      this.locale,
+      { food: animal.foodYield }
+    );
     root.appendChild(hint);
   }
 
@@ -667,7 +770,37 @@ export class CommandPanel {
       return;
     }
 
-    // Completed production building: Train buttons + Queue + Rally hint
+    // Completed production building: Train buttons + Age 2 upgrade (Town Center) + Queue + Rally hint
+    if (building.type === 'town_center' && building.ageResearchActive) {
+      const pct = Math.floor(building.ageResearchProgress * 100);
+      const status = document.createElement('div');
+      status.className = 'cmd-subtext cmd-age-status';
+      status.id = 'age-research-status';
+      status.textContent = t('panelAdvancingAge', this.locale, { pct });
+      this.ageStatusEl = status;
+      root.appendChild(status);
+
+      const barWrap = document.createElement('div');
+      barWrap.className = 'cmd-progress-track';
+      const barFill = document.createElement('div');
+      barFill.className = 'cmd-progress-fill cmd-progress-age';
+      barFill.style.width = `${Math.max(3, pct)}%`;
+      this.progressFillEl = barFill;
+      barWrap.appendChild(barFill);
+      root.appendChild(barWrap);
+
+      const cancelAgeBtn = document.createElement('button');
+      cancelAgeBtn.type = 'button';
+      cancelAgeBtn.className = 'cmd-danger-btn';
+      cancelAgeBtn.id = 'cancel-age-btn';
+      cancelAgeBtn.textContent = t('panelCancelAge', this.locale);
+      cancelAgeBtn.addEventListener('click', () => {
+        this.callbacks.onCancelAdvanceAge(building.id);
+      });
+      root.appendChild(cancelAgeBtn);
+      return;
+    }
+
     const trainRow = document.createElement('div');
     trainRow.className = 'cmd-train-row';
 
@@ -711,6 +844,52 @@ export class CommandPanel {
       });
       trainRow.appendChild(btn);
     });
+
+    if (building.type === 'town_center' && st.playerAge === 1 && !st.isAdvancingAge) {
+      const blockedByQueue = building.trainQueue.length > 0;
+      const affordable = canAfford(st.resources, AGE_2_CONFIG.cost);
+      const ageBtn = document.createElement('button');
+      ageBtn.type = 'button';
+      ageBtn.id = 'advance-age-btn';
+      ageBtn.className = 'cmd-card cmd-train-card cmd-age-card';
+      if (blockedByQueue) {
+        ageBtn.dataset.locked = 'true';
+        ageBtn.title = t('panelAgeQueueBlocked', this.locale);
+      } else if (!affordable) {
+        ageBtn.dataset.unaffordable = 'true';
+      }
+
+      const topRow = document.createElement('div');
+      topRow.className = 'cmd-card-top';
+
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'cmd-card-name';
+      nameSpan.textContent = t('panelAdvanceAgeBtn', this.locale);
+      topRow.appendChild(nameSpan);
+
+      const badge = document.createElement('span');
+      badge.className = 'cmd-badge';
+      badge.textContent = `${AGE_2_CONFIG.researchTimeSec}s`;
+      topRow.appendChild(badge);
+
+      const costDiv = document.createElement('div');
+      costDiv.className = 'cmd-card-cost';
+      costDiv.textContent = formatCostText(AGE_2_CONFIG.cost, this.locale);
+
+      const metaDiv = document.createElement('div');
+      metaDiv.className = 'cmd-card-meta';
+      metaDiv.textContent = blockedByQueue
+        ? t('panelAgeQueueBlocked', this.locale)
+        : t('panelAdvanceAgeBonus', this.locale);
+
+      ageBtn.appendChild(topRow);
+      ageBtn.appendChild(costDiv);
+      ageBtn.appendChild(metaDiv);
+      ageBtn.addEventListener('click', () => {
+        this.callbacks.onAdvanceAge(building.id);
+      });
+      trainRow.appendChild(ageBtn);
+    }
 
     root.appendChild(trainRow);
 

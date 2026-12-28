@@ -169,6 +169,61 @@ export class WorldEntityRenderer {
     }
 
     if (node.type === 'food') {
+      if (node.sourceKind === 'fish') {
+        // Rippling water rings + jumping silver-cyan fish silhouettes on shore water tile
+        g.lineStyle(1.4, 0xa9e4f5, 0.72);
+        g.strokeEllipse(center.wx, center.wy + 1, 28 * scale, 13 * scale);
+        g.lineStyle(1.1, 0xd6f5ff, 0.55);
+        g.strokeEllipse(center.wx - 4, center.wy - 1, 14 * scale, 6.5 * scale);
+
+        // Two fish bodies + tails
+        g.fillStyle(0x74b9ff, 0.96);
+        g.fillEllipse(center.wx - 5 * scale, center.wy - 2 * scale, 11 * scale, 5 * scale);
+        g.fillTriangle(
+          center.wx - 10 * scale,
+          center.wy - 2 * scale,
+          center.wx - 14 * scale,
+          center.wy - 5 * scale,
+          center.wx - 14 * scale,
+          center.wy + 1 * scale
+        );
+
+        g.fillStyle(0xdfe6e9, 0.96);
+        g.fillEllipse(center.wx + 6 * scale, center.wy + 2 * scale, 10 * scale, 4.5 * scale);
+        g.fillTriangle(
+          center.wx + 11 * scale,
+          center.wy + 2 * scale,
+          center.wx + 15 * scale,
+          center.wy - 1 * scale,
+          center.wx + 15 * scale,
+          center.wy + 5 * scale
+        );
+        return;
+      }
+
+      if (
+        node.sourceKind === 'carcass_chicken' ||
+        node.sourceKind === 'carcass_duck' ||
+        node.sourceKind === 'carcass_lion'
+      ) {
+        const isLion = node.sourceKind === 'carcass_lion';
+        const s = isLion ? scale * 1.15 : scale * 0.92;
+        g.fillStyle(0x000000, 0.22);
+        g.fillEllipse(center.wx, center.wy + 2, 20 * s, 9 * s);
+
+        // Meat slab + bone tip
+        g.fillStyle(0xc0392b, 1);
+        g.fillEllipse(center.wx - 1 * s, center.wy - 1 * s, 14 * s, 8 * s);
+        g.fillStyle(0xe67e73, 1);
+        g.fillEllipse(center.wx - 2 * s, center.wy - 2 * s, 7 * s, 4 * s);
+        g.fillStyle(0xf5f6fa, 1);
+        g.fillRect(center.wx + 4 * s, center.wy - 2 * s, 6 * s, 2.5 * s);
+        g.fillCircle(center.wx + 10 * s, center.wy - 2 * s, 2 * s);
+        g.fillCircle(center.wx + 10 * s, center.wy + 0.5 * s, 2 * s);
+        return;
+      }
+
+      // Berry bush
       g.fillStyle(0x000000, 0.2);
       g.fillEllipse(center.wx, center.wy + 3, 28 * scale, 14 * scale);
 
@@ -532,8 +587,17 @@ export class WorldEntityRenderer {
       y += barH + 3;
     }
 
-    // 3. Training progress bar (when actively training)
-    if (building.trainQueue.length > 0) {
+    // 3. Age 2 research progress bar (only shown for player 0 to keep AI's Age 2 secret)
+    if (building.ageResearchActive && building.playerId === 0) {
+      og.fillStyle(0x111827, 0.85);
+      og.fillRect(x - 1, y - 1, barW + 2, barH + 2);
+      og.fillStyle(0xf7dc6f, 1);
+      og.fillRect(x, y, barW * Math.max(0.03, building.ageResearchProgress), barH);
+      return;
+    }
+
+    // 4. Training progress bar (when actively training)
+    if (building.trainQueue.length > 0 && building.playerId === 0) {
       const trainColor = building.pausedByPopCap ? 0xff7675 : 0x55efc4;
       og.fillStyle(0x111827, 0.85);
       og.fillRect(x - 1, y - 1, barW + 2, barH + 2);

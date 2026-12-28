@@ -35,11 +35,11 @@ Nguyên tắc kiến trúc:
 
 ## 4. Nội dung bản đầu (chỉ số khởi điểm, toàn bộ đặt trong `src/data`)
 Bản đồ **64×64 ô** (địa hình phẳng: đất đi được + nước, vách đá, rừng làm vật cản; sinh theo seed có đảm bảo cân bằng mỏ tài nguyên quanh 2 Nhà chính).
-Mỗi bên bắt đầu: 1 Nhà chính, 3 dân, 200 gỗ, 200 thực, 100 vàng, 100 đá.
+Mỗi bên bắt đầu: 1 Nhà chính (+8 dân số), 5 dân, 200 gỗ, 200 thực, 100 vàng, 100 đá.
 
 | Công trình | Kích thước | Giá | Máu | Tác dụng |
 |---|---|---|---|---|
-| Nhà chính | 3×3 | 275 gỗ, 100 đá | 2400 | Sinh dân, nhận tài nguyên, lên đời, +5 dân số (xây thêm được từ Đời 2) |
+| Nhà chính | 3×3 | 275 gỗ, 100 đá | 2400 | Sinh dân, nhận tài nguyên, lên đời, +8 dân số (xây thêm được từ Đời 2) |
 | Nhà dân | 2×2 | 30 gỗ | 500 | +4 dân số (tối đa 50) |
 | Kho | 2×2 | 100 gỗ | 600 | Điểm trả cả 4 loại tài nguyên |
 | Ruộng (đời 2) | 2×2 (đi qua được) | 60 gỗ | 200 | 250 thực, tối đa 1 dân/ruộng, hết thì biến mất (xây lại thủ công) |
@@ -56,18 +56,19 @@ Mỗi bên bắt đầu: 1 Nhà chính, 3 dân, 200 gỗ, 200 thực, 100 vàng,
 | Kỵ binh | 70 thực, 60 vàng | 110 | 10 | 1 | 1.8 |
 
 ### Chi tiết cơ chế đã chốt
-- **Kinh tế & Xây dựng:**
-  - Thực tự nhiên Đời 1 chỉ gồm bụi quả (berry); Ruộng mở khoá từ Đời 2 (không thú săn di chuyển ở bản đầu).
+- **Kinh tế, Hệ sinh thái & Xây dựng:**
+  - Nguồn Thực tự nhiên Đời 1 gồm: **bụi quả** (2 cụm đối xứng/bên), **cá ven bờ** (mỗi bên 1 hồ nước đối xứng có ổ cá sát bờ, dân đứng trên bờ câu trực tiếp), **Gà/Vịt** đi loanh quanh thành bầy gần căn cứ (dân săn lấy 100 Thực/con, nhanh ~1.4× bụi quả), và **Sư tử** hoang dã ở khu trung lập (HP 45, Công 6, tự vồ quân/dân đi ngang tầm 4.5 ô; dân bị cắn tự đánh trả tự vệ; hạ xong lấy 120 Thực). Ruộng mở khoá từ Đời 2.
+  - Tốc độ khai thác cơ bản tăng ~1.3× để nhịp trận gọn và AI lên Đời 2 kịp đánh sang ngay sau phút thứ 5.
   - Đặt móng trừ tài nguyên ngay, móng bắt đầu ở 1 HP; huỷ móng hoàn `floor(giá × (1 - %đã_xây))`; nhiều dân xây cùng lúc sẽ nhanh hơn (`1.0×` + `0.5×` mỗi dân thêm); dân sửa được công trình hỏng (sửa 100% HP tốn 50% giá xây gốc, thiếu tài nguyên thì dừng và báo).
   - Hàng đợi sinh quân tối đa **10 đơn vị/nhà**, đặt lệnh trừ tài nguyên ngay (huỷ hoàn **95%** làm tròn xuống); chạm trần dân số thì tạm dừng ở 100% và thông báo (không xoá khỏi hàng đợi); hỗ trợ điểm tập kết (**rally point**).
 - **Chiến đấu & Lên Đời 2:**
   - Khắc chế (**×1.5 sát thương**): bộ binh > kỵ binh > cung thủ > bộ binh.
-  - Lính đứng yên tự đánh địch trong tầm + hỗ trợ `Attack-Move (A)`; dân không tự lao vào đánh (trừ khi được ra lệnh).
+  - Lính đứng yên tự đánh địch/sư tử trong tầm (không tự bắn Gà/Vịt) + hỗ trợ `Attack-Move (A)`; dân không tự lao vào đánh trước (chỉ tự vệ khi bị Sư tử vồ hoặc khi được ra lệnh).
   - **Đạn vật lý (Cung thủ & Tháp):** Bay thẳng tới vị trí hiện tại của mục tiêu lúc bắn (Kỵ binh chạy ngang có thể né), chạm bất kỳ địch nào trong bán kính nhỏ thì gây sát thương, không trúng đồng minh.
-  - **Lên Đời 2:** 500 thực, 200 vàng, mất 60 giây trong hàng đợi Nhà chính (chặn sinh dân tại nhà đó, huỷ hoàn 100%, không cần công trình điều kiện). Lên xong mở khoá Trại cung, Chuồng ngựa, Tháp, xây thêm Nhà chính và cộng **+10% máu (cộng cả máu tối đa và máu hiện tại) +10% công** cho toàn bộ đơn vị (cấu hình trong `src/data`).
+  - **Lên Đời 2:** 500 thực, 200 vàng, mất 60 giây trong hàng đợi Nhà chính (khoá nút lên đời khi Nhà chính đang có hàng đợi sinh dân; đang lên đời thì chặn sinh dân tại nhà đó, huỷ hoàn 100%). Lên xong mở khoá Ruộng, Trại cung, Chuồng ngựa, Tháp, xây thêm Nhà chính và cộng **+10% máu (cộng cả máu tối đa và máu hiện tại) +10% công** cho toàn bộ đơn vị (cấu hình trong `src/data`).
 - **Thắng/Thua:** Thua ngay khi không còn Nhà chính nào đã hoàn thiện (móng chưa xong không tính); có nút Đầu hàng.
 - **Sương mù (GĐ 7):** 3 trạng thái chuẩn RTS (Chưa khám phá → Đã khám phá giữ địa hình & bóng công trình thấy lần cuối → Đang thấy).
-- **AI (GĐ 6 & 8):** Tuyệt đối không gian lận tài nguyên/tốc độ sinh quân và **tuân thủ Sương mù** (tự đi trinh sát tìm nhà địch). GĐ 6 làm 1 mức chuẩn đánh sang trong 15 phút; GĐ 8 mở rộng 3 độ khó (Dễ / Thường / Khó khác nhau ở tốc độ ra quyết định và chiến thuật).
+- **AI (GĐ 6 & 8):** Tuyệt đối không gian lận tài nguyên/tốc độ sinh quân và **tuân thủ Sương mù** (tự đi trinh sát tìm nhà địch). GĐ 6 làm 1 mức chuẩn lên Đời 2 và đánh sang ngay từ sau phút thứ 5; GĐ 8 mở rộng 3 độ khó (Dễ / Thường / Khó khác nhau ở tốc độ ra quyết định và chiến thuật).
 - **Điều khiển:** Kéo chuột giữa / Space+kéo chuột trái / phím mũi tên + cuộn chuột zoom theo trỏ chuột + kéo viền màn hình (bật/tắt). Phím tắt: `A` (Attack-move), `S` (Dừng), `H` (Về Nhà chính), `.` (Chọn dân rảnh), `Ctrl+1..9` / `1..9` (Nhóm quân), `P` (Tạm dừng), phím nhanh xây/sinh quân.
 
 ## 5. Lộ trình

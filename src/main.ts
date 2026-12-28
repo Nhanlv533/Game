@@ -98,6 +98,12 @@ const commandPanel = new CommandPanel({
   onCancelConstruction: (buildingId) => {
     mapScene.issueCancelConstruction(buildingId);
   },
+  onAdvanceAge: (buildingId) => {
+    mapScene.issueAdvanceAge(buildingId);
+  },
+  onCancelAdvanceAge: (buildingId) => {
+    mapScene.issueCancelAdvanceAge(buildingId);
+  },
 });
 
 const hud = new MapHud({
@@ -164,6 +170,9 @@ const mapScene = new MapScene(world, {
   onInspectedEnemyUnitChange: (enemy) => {
     hud.setInspectedEnemyUnit(enemy);
   },
+  onInspectedWildlifeChange: (animal) => {
+    hud.setInspectedWildlife(animal);
+  },
   onSelectionBoxChange: (box) => {
     hud.setSelectionBox(box);
   },
@@ -175,6 +184,9 @@ const mapScene = new MapScene(world, {
   },
   onPopulationChange: (population) => {
     hud.setPopulation(population);
+  },
+  onAgeChange: (age) => {
+    hud.setPlayerAge(age);
   },
   onNotification: (code) => {
     hud.showNotification(code);

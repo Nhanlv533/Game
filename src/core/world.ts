@@ -1,18 +1,23 @@
+import { AGE_2_CONFIG } from '../data/ages';
 import { BUILDING_CONFIG, BUILDING_STATS, type BuildingType } from '../data/buildings';
 import { COMBAT_CONFIG, computeUnitDamage, TOWER_COMBAT_STATS } from '../data/combat';
 import { MOVEMENT_CONFIG, SIMULATION_CONFIG } from '../data/config';
 import {
   createEmptyResourcePool,
   createResourcePool,
+  defaultSourceKindForType,
   RESOURCE_GATHER_CONFIG,
   RESOURCE_GEN_CONFIG,
+  RESOURCE_SOURCE_STATS,
   RESOURCE_STATS,
   RESOURCE_TYPES,
   STARTING_RESOURCES,
   type ResourcePool,
+  type ResourceSourceKind,
   type ResourceType,
 } from '../data/resources';
 import { STAGE2_INITIAL_ARMY, UNIT_STATS, type ResourceCost, type UnitType } from '../data/units';
+import { WILDLIFE_GEN_CONFIG, type WildlifeKind } from '../data/wildlife';
 import {
   createBuilding,
   distanceToBuildingAABB,
@@ -33,6 +38,7 @@ import {
   createResourceNode,
   distanceToResourceAABB,
   getResourceAdjacentPassableTiles,
+  placeSymmetricFishingPond,
   placeSymmetricResourceCluster,
   type ResourceNode,
 } from './resource';
@@ -47,6 +53,12 @@ import type {
   TilePos,
 } from './types';
 import { createUnit, type Unit, type UnitState } from './unit';
+import {
+  carcassKindForWildlife,
+  createWildlife,
+  placeSymmetricWildlife,
+  type Wildlife,
+} from './wildlife';
 
 type WalkingUnitState =
   | 'moving'
@@ -101,6 +113,7 @@ export interface ResourceAccounting {
   readonly discarded: ResourcePool;
   readonly spent: ResourcePool;
   readonly farmGenerated: ResourcePool;
+  readonly wildlifeGenerated: ResourcePool;
   readonly grandTotal: ResourcePool;
 }
 
@@ -116,6 +129,8 @@ export class GameWorld {
   private readonly resources: ResourceNode[] = [];
   private readonly resourceById = new Map<number, ResourceNode>();
   private readonly resourceByTile = new Map<number, ResourceNode>();
+  private readonly wildlife: Wildlife[] = [];
+  private readonly wildlifeById = new Map<number, Wildlife>();
   private readonly projectiles: Projectile[] = [];
   private readonly commandQueue: Command[] = [];
   private readonly notifications: GameNotification[] = [];
@@ -131,6 +146,7 @@ export class GameWorld {
   private readonly discardedResources: ResourcePool = createEmptyResourcePool();
   private readonly spentResources: ResourcePool = createEmptyResourcePool();
   private readonly farmGeneratedResources: ResourcePool = createEmptyResourcePool();
+  private readonly wildlifeGeneratedResources: ResourcePool = createEmptyResourcePool();
 
   private matchOutcome: MatchOutcome = {
     status: 'playing',
@@ -141,6 +157,7 @@ export class GameWorld {
   private nextUnitId = 1;
   private nextBuildingId = 1;
   private nextResourceId = 1;
+  private nextWildlifeId = 1;
   private nextProjectileId = 1;
   private tick = 0;
 
@@ -159,6 +176,14 @@ export class GameWorld {
 
   getProjectiles(): readonly Projectile[] {
     return this.projectiles;
+  }
+
+  getWildlife(): readonly Wildlife[] {
+    return this.wildlife;
+  }
+
+  getWildlifeById(id: number): Wildlife | undefined {
+    return this.wildlifeById.get(id);
   }
 
   getUnits(): readonly Unit[] {
@@ -209,6 +234,10 @@ export class GameWorld {
 
   getPlayerAge(playerId: PlayerId): 1 | 2 {
     return this.playerAge[playerId];
+  }
+
+  isPlayerAdvancingAge(playerId: PlayerId): boolean {
+    return this.buildings.some((b) => b.playerId === playerId && b.ageResearchActive);
   }
 
   setPlayerAge(playerId: PlayerId, age: 1 | 2): void {
@@ -372,6 +401,7 @@ export class GameWorld {
     const discarded = createResourcePool(this.discardedResources);
     const spent = createResourcePool(this.spentResources);
     const farmGenerated = createResourcePool(this.farmGeneratedResources);
+    const wildlifeGenerated = createResourcePool(this.wildlifeGeneratedResources);
     const grandTotal = createEmptyResourcePool();
 
     for (const type of RESOURCE_TYPES) {
@@ -395,7 +425,8 @@ export class GameWorld {
         remainingInNodes[type] +
         discarded[type] +
         spent[type] -
-        farmGenerated[type];
+        farmGenerated[type] -
+        wildlifeGenerated[type];
     }
 
     return {
@@ -405,6 +436,7 @@ export class GameWorld {
       discarded,
       spent,
       farmGenerated,
+      wildlifeGenerated,
       grandTotal,
     };
   }
@@ -414,10 +446,29 @@ export class GameWorld {
     const clampedX = clampFloat(x, pad, this.map.width - pad);
     const clampedY = clampFloat(y, pad, this.map.height - pad);
     const unit = createUnit(this.nextUnitId++, playerId, type, clampedX, clampedY);
+    if (this.playerAge[playerId] >= 2) {
+      unit.maxHp = Math.round(unit.maxHp * AGE_2_CONFIG.unitHpMultiplier);
+      unit.hp = unit.maxHp;
+      unit.attack = Math.round(unit.attack * AGE_2_CONFIG.unitAttackMultiplier);
+    }
     this.resolveTerrainCollisions(unit);
     this.units.push(unit);
     this.unitById.set(unit.id, unit);
     return unit;
+  }
+
+  spawnWildlife(kind: WildlifeKind, x: number, y: number): Wildlife {
+    const pad = MOVEMENT_CONFIG.mapEdgePadding;
+    const clampedX = clampFloat(x, pad, this.map.width - pad);
+    const clampedY = clampFloat(y, pad, this.map.height - pad);
+    const initialWait = this.rng.nextFloat(
+      WILDLIFE_GEN_CONFIG.wanderPauseMinSec,
+      WILDLIFE_GEN_CONFIG.wanderPauseMaxSec
+    );
+    const animal = createWildlife(this.nextWildlifeId++, kind, clampedX, clampedY, initialWait);
+    this.wildlife.push(animal);
+    this.wildlifeById.set(animal.id, animal);
+    return animal;
   }
 
   addBuilding(
@@ -493,7 +544,8 @@ export class GameWorld {
     type: ResourceType,
     tx: number,
     ty: number,
-    amount: number = RESOURCE_STATS[type].initialAmount
+    amount?: number,
+    sourceKind: ResourceSourceKind = defaultSourceKindForType(type)
   ): ResourceNode | null {
     if (!this.map.inBounds(tx, ty)) {
       return null;
@@ -502,25 +554,37 @@ export class GameWorld {
     if (this.resourceByTile.has(key) || this.buildingByTile.has(key)) {
       return null;
     }
-    if (this.map.getTile(tx, ty) === 'forest') {
-      this.map.setTerrain(tx, ty, 'grass');
-    }
-    if (!this.map.isPassable(tx, ty)) {
-      return null;
+
+    if (sourceKind === 'fish') {
+      if (this.map.getTile(tx, ty) !== 'water') {
+        return null;
+      }
+    } else {
+      if (this.map.getTile(tx, ty) === 'forest') {
+        this.map.setTerrain(tx, ty, 'grass');
+      }
+      if (!this.map.isPassable(tx, ty)) {
+        return null;
+      }
     }
 
-    const node = createResourceNode(this.nextResourceId++, type, tx, ty, amount);
+    const resolvedAmount = amount ?? RESOURCE_SOURCE_STATS[sourceKind].initialAmount;
+    const node = createResourceNode(this.nextResourceId++, type, tx, ty, resolvedAmount, sourceKind);
     this.resources.push(node);
     this.resourceById.set(node.id, node);
     this.resourceByTile.set(key, node);
-    this.map.setTileBlocked(tx, ty, true);
+    if (node.blocksMovement && sourceKind !== 'fish') {
+      this.map.setTileBlocked(tx, ty, true);
+    }
     return node;
   }
 
   /**
    * Initializes a symmetric match:
-   * - 1 Town Center (3x3) for each side at symmetric spawn points
+   * - 1 Town Center (3x3, +8 pop) for each side at symmetric spawn points
    * - Converts map forest tiles into harvestable wood nodes + places symmetric wood/food/gold/stone clusters
+   * - Carves 1 symmetric shallow fishing pond per player with shore fish spots
+   * - Spawns symmetric chicken/duck flocks near bases and neutral predator lions in midfield
    * - Spawns starting villagers adjacent to each Town Center
    * - Resets both stockpiles to STARTING_RESOURCES (200W, 200F, 100G, 100S)
    */
@@ -536,9 +600,12 @@ export class GameWorld {
       this.discardedResources[type] = 0;
       this.spentResources[type] = 0;
       this.farmGeneratedResources[type] = 0;
+      this.wildlifeGeneratedResources[type] = 0;
     }
     this.notifications.length = 0;
     this.projectiles.length = 0;
+    this.wildlife.length = 0;
+    this.wildlifeById.clear();
     this.matchOutcome = { status: 'playing', winner: null, reason: null };
 
     // 1. Place symmetric 3x3 Town Centers centered on spawns[0] and spawns[1]
@@ -566,6 +633,13 @@ export class GameWorld {
         minDist: RESOURCE_GEN_CONFIG.berryMinDist,
         maxDist: RESOURCE_GEN_CONFIG.berryMaxDist,
         angleRad: baseAngle,
+      },
+      {
+        type: 'food' as const,
+        count: RESOURCE_GEN_CONFIG.secondaryBerryCount,
+        minDist: RESOURCE_GEN_CONFIG.secondaryBerryMinDist,
+        maxDist: RESOURCE_GEN_CONFIG.secondaryBerryMaxDist,
+        angleRad: baseAngle + Math.PI * 0.75,
       },
       {
         type: 'wood' as const,
@@ -617,7 +691,24 @@ export class GameWorld {
       );
     }
 
-    // 4. Spawn starting villagers on passable tiles around each Town Center
+    // 4. Carve 1 symmetric shallow fishing pond per player and populate shore fish spots
+    placeSymmetricFishingPond(
+      this.map,
+      tc0Center,
+      tc1Center,
+      baseAngle + Math.PI * 1.75,
+      this.rng,
+      (tx, ty) => {
+        this.addResourceNode('food', tx, ty, undefined, 'fish');
+      }
+    );
+
+    // 5. Spawn symmetric wildlife (chickens, ducks, and neutral midfield lions)
+    placeSymmetricWildlife(this.map, tc0Center, tc1Center, this.rng, (kind, x, y) => {
+      this.spawnWildlife(kind, x, y);
+    });
+
+    // 6. Spawn starting villagers on passable tiles around each Town Center
     this.spawnVillagersAroundBuilding(tc0, p0Villagers);
     this.spawnVillagersAroundBuilding(tc1, p1Villagers);
   }
@@ -665,6 +756,7 @@ export class GameWorld {
     this.updateConstructionAndRepair(dtSec);
     this.updateEconomyStates(dtSec);
     this.updateTrainingQueues(dtSec);
+    this.updateWildlife(dtSec);
     this.updateCombat(dtSec);
     if (this.matchOutcome.status !== 'playing') {
       return;
@@ -715,8 +807,12 @@ export class GameWorld {
             cmd.playerId,
             cmd.unitIds,
             cmd.targetUnitId,
-            cmd.targetBuildingId
+            cmd.targetBuildingId,
+            cmd.targetWildlifeId
           );
+          break;
+        case 'hunt':
+          this.handleHuntCommand(cmd.playerId, cmd.unitIds, cmd.wildlifeId);
           break;
         case 'stop':
           this.handleStopCommand(cmd.playerId, cmd.unitIds);
@@ -761,6 +857,12 @@ export class GameWorld {
             cmd.target,
             cmd.resourceId ?? null
           );
+          break;
+        case 'advanceAge':
+          this.handleAdvanceAgeCommand(cmd.playerId, cmd.buildingId);
+          break;
+        case 'cancelAdvanceAge':
+          this.handleCancelAdvanceAgeCommand(cmd.playerId, cmd.buildingId);
           break;
         case 'surrender':
           this.handleSurrenderCommand(cmd.playerId);
@@ -822,6 +924,8 @@ export class GameWorld {
 
   private clearCombatIntent(unit: Unit): void {
     unit.targetUnitId = null;
+    unit.targetWildlifeId = null;
+    unit.huntingWildlife = false;
     unit.attackMoveTarget = null;
     unit.isExplicitTarget = false;
     unit.chaseOrigin = null;
@@ -896,12 +1000,47 @@ export class GameWorld {
     }
   }
 
+  private handleHuntCommand(
+    playerId: PlayerId,
+    unitIds: readonly number[],
+    wildlifeId: number
+  ): void {
+    const owned = this.collectOwnedUnits(playerId, unitIds);
+    if (owned.length === 0) {
+      return;
+    }
+    const animal = this.wildlifeById.get(wildlifeId);
+    if (!animal || animal.hp <= 0) {
+      return;
+    }
+    for (const unit of owned) {
+      this.clearWorkIntent(unit);
+      unit.state = 'attacking';
+      unit.targetWildlifeId = animal.id;
+      unit.huntingWildlife = unit.type === 'villager';
+      unit.isExplicitTarget = true;
+      unit.chaseRepathTicks = 0;
+      if (!this.isWildlifeInWeaponRange(unit, animal)) {
+        this.assignCombatPointApproach(unit, animal.x, animal.y);
+      } else {
+        unit.path = [];
+        unit.goal = null;
+      }
+    }
+  }
+
   private handleAttackCommand(
     playerId: PlayerId,
     unitIds: readonly number[],
     targetUnitId?: number,
-    targetBuildingId?: number
+    targetBuildingId?: number,
+    targetWildlifeId?: number
   ): void {
+    if (targetWildlifeId !== undefined) {
+      this.handleHuntCommand(playerId, unitIds, targetWildlifeId);
+      return;
+    }
+
     const owned = this.collectOwnedUnits(playerId, unitIds);
     if (owned.length === 0) {
       return;
@@ -969,6 +1108,15 @@ export class GameWorld {
     return dist <= attacker.radius + target.radius + COMBAT_CONFIG.meleeReachPadding;
   }
 
+  private isWildlifeInWeaponRange(attacker: Unit, target: Wildlife): boolean {
+    const stats = UNIT_STATS[attacker.type];
+    const dist = Math.hypot(target.x - attacker.x, target.y - attacker.y);
+    if (stats.isRanged) {
+      return dist <= attacker.range + target.radius;
+    }
+    return dist <= attacker.radius + target.radius + COMBAT_CONFIG.meleeReachPadding;
+  }
+
   private isBuildingInWeaponRange(attacker: Unit, target: Building): boolean {
     const stats = UNIT_STATS[attacker.type];
     const dist = distanceToBuildingAABB(attacker.x, attacker.y, target);
@@ -978,10 +1126,22 @@ export class GameWorld {
     return dist <= attacker.radius + COMBAT_CONFIG.buildingMeleeReachPadding;
   }
 
+  private assignCombatPointApproach(unit: Unit, targetX: number, targetY: number): void {
+    const tx = Math.floor(targetX);
+    const ty = Math.floor(targetY);
+    let dest: GridPos = { x: targetX, y: targetY };
+    if (!this.map.isPassable(tx, ty)) {
+      const nearest = findNearestPassableTile(this.map, tx, ty);
+      if (!nearest) return;
+      dest = { x: nearest.tx + 0.5, y: nearest.ty + 0.5 };
+    }
+    this.assignUnitPath(unit, dest, 'attacking', false);
+  }
+
   private findNearestEnemyTarget(
     unit: Unit,
     scanRadius: number
-  ): { readonly unit?: Unit; readonly building?: Building } | null {
+  ): { readonly unit?: Unit; readonly wildlife?: Wildlife; readonly building?: Building } | null {
     let bestUnit: Unit | undefined;
     let bestUnitDistSq = scanRadius * scanRadius;
 
@@ -995,6 +1155,21 @@ export class GameWorld {
     }
     if (bestUnit) {
       return { unit: bestUnit };
+    }
+
+    // Combat units auto-aggro aggressive predators (lions) within scanRadius, NEVER passive chickens/ducks!
+    let bestPredator: Wildlife | undefined;
+    let bestPredatorDistSq = scanRadius * scanRadius;
+    for (const w of this.wildlife) {
+      if (!w.aggressive || w.hp <= 0) continue;
+      const distSq = (w.x - unit.x) ** 2 + (w.y - unit.y) ** 2;
+      if (distSq <= bestPredatorDistSq) {
+        bestPredatorDistSq = distSq;
+        bestPredator = w;
+      }
+    }
+    if (bestPredator) {
+      return { wildlife: bestPredator };
     }
 
     let bestBuilding: Building | undefined;
@@ -1107,6 +1282,248 @@ export class GameWorld {
     this.stopUnit(unit);
   }
 
+  private updateWildlife(dtSec: number): void {
+    const snapshot = [...this.wildlife];
+    for (const w of snapshot) {
+      if (w.hp <= 0 || !this.wildlifeById.has(w.id)) {
+        continue;
+      }
+
+      if (w.attackCooldown > 0) {
+        w.attackCooldown = Math.max(0, w.attackCooldown - dtSec);
+      }
+      if (w.attackFlashTicks > 0) {
+        w.attackFlashTicks -= 1;
+        if (w.attackFlashTicks === 0) {
+          w.attackFlashTarget = null;
+        }
+      }
+
+      if (w.aggressive) {
+        const distFromHome = Math.hypot(w.x - w.homeX, w.y - w.homeY);
+        if (w.state === 'returning') {
+          if (distFromHome <= 0.6) {
+            w.state = 'idle';
+            w.wanderWaitSec = 1.5;
+          } else {
+            this.moveWildlifeToward(w, w.homeX, w.homeY, w.speed, dtSec);
+          }
+          continue;
+        }
+
+        if (distFromHome > w.leashRange) {
+          w.targetUnitId = null;
+          w.state = 'returning';
+          continue;
+        }
+
+        // Validate current target or acquire nearest unit (both player 0 and AI player 1)
+        let target: Unit | undefined;
+        if (w.targetUnitId !== null) {
+          const cand = this.unitById.get(w.targetUnitId);
+          if (cand && cand.hp > 0 && Math.hypot(cand.x - w.homeX, cand.y - w.homeY) <= w.leashRange + 1) {
+            target = cand;
+          } else {
+            w.targetUnitId = null;
+          }
+        }
+
+        if (!target) {
+          let bestDistSq = w.aggroRange * w.aggroRange;
+          for (const u of this.units) {
+            if (u.hp <= 0) continue;
+            const dSq = (u.x - w.x) ** 2 + (u.y - w.y) ** 2;
+            if (dSq <= bestDistSq && Math.hypot(u.x - w.homeX, u.y - w.homeY) <= w.leashRange) {
+              bestDistSq = dSq;
+              target = u;
+            }
+          }
+          if (target) {
+            w.targetUnitId = target.id;
+            w.wanderTarget = null;
+          }
+        }
+
+        if (target) {
+          const dist = Math.hypot(target.x - w.x, target.y - w.y);
+          const reach = w.radius + target.radius + COMBAT_CONFIG.meleeReachPadding;
+          if (dist <= reach) {
+            w.state = 'attacking';
+            if (w.attackCooldown <= 0) {
+              w.attackCooldown = w.attackIntervalSec;
+              w.attackFlashTicks = COMBAT_CONFIG.attackFlashTicks;
+              w.attackFlashTarget = { x: target.x, y: target.y };
+              this.applyDamageToUnit(target, w.attack);
+
+              // Villager self-defense against attacking Lion (fights back unless player ordered move away)
+              if (
+                target.hp > 0 &&
+                target.type === 'villager' &&
+                target.state !== 'moving' &&
+                target.targetUnitId === null &&
+                target.targetWildlifeId !== w.id
+              ) {
+                this.clearWorkIntent(target);
+                target.state = 'attacking';
+                target.targetWildlifeId = w.id;
+                target.huntingWildlife = false;
+                target.isExplicitTarget = false;
+                target.chaseOrigin = { x: target.x, y: target.y };
+              }
+            }
+          } else {
+            w.state = 'chasing';
+            this.moveWildlifeToward(w, target.x, target.y, w.speed, dtSec);
+          }
+          continue;
+        }
+      }
+
+      // Passive / idle gentle wandering around home anchor
+      if (w.state === 'wandering' && w.wanderTarget) {
+        const dist = Math.hypot(w.wanderTarget.x - w.x, w.wanderTarget.y - w.y);
+        if (dist <= 0.2) {
+          w.state = 'idle';
+          w.wanderTarget = null;
+          w.wanderWaitSec = this.rng.nextFloat(
+            WILDLIFE_GEN_CONFIG.wanderPauseMinSec,
+            WILDLIFE_GEN_CONFIG.wanderPauseMaxSec
+          );
+        } else {
+          const moved = this.moveWildlifeToward(
+            w,
+            w.wanderTarget.x,
+            w.wanderTarget.y,
+            w.speed * (w.aggressive ? 0.45 : 1.0),
+            dtSec
+          );
+          if (!moved) {
+            w.state = 'idle';
+            w.wanderTarget = null;
+            w.wanderWaitSec = 1.5;
+          }
+        }
+      } else {
+        w.state = 'idle';
+        w.wanderWaitSec -= dtSec;
+        if (w.wanderWaitSec <= 0) {
+          const angle = this.rng.nextFloat(0, Math.PI * 2);
+          const dist = this.rng.nextFloat(0.6, w.wanderRadius);
+          const tx = Math.floor(w.homeX + Math.cos(angle) * dist);
+          const ty = Math.floor(w.homeY + Math.sin(angle) * dist);
+          if (this.map.isPassable(tx, ty)) {
+            w.wanderTarget = {
+              x: clampFloat(w.homeX + Math.cos(angle) * dist, 0.5, this.map.width - 0.5),
+              y: clampFloat(w.homeY + Math.sin(angle) * dist, 0.5, this.map.height - 0.5),
+            };
+            w.state = 'wandering';
+          } else {
+            w.wanderWaitSec = 1.2;
+          }
+        }
+      }
+    }
+  }
+
+  private moveWildlifeToward(
+    w: Wildlife,
+    destX: number,
+    destY: number,
+    speed: number,
+    dtSec: number
+  ): boolean {
+    const dx = destX - w.x;
+    const dy = destY - w.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 1e-4) return false;
+    const step = Math.min(dist, speed * dtSec);
+    const nx = w.x + (dx / dist) * step;
+    const ny = w.y + (dy / dist) * step;
+    if (this.map.isPassable(Math.floor(nx), Math.floor(ny))) {
+      w.x = nx;
+      w.y = ny;
+      return true;
+    }
+    if (this.map.isPassable(Math.floor(nx), Math.floor(w.y))) {
+      w.x = nx;
+      return true;
+    }
+    if (this.map.isPassable(Math.floor(w.x), Math.floor(ny))) {
+      w.y = ny;
+      return true;
+    }
+    return false;
+  }
+
+  private applyDamageToWildlife(animal: Wildlife, damage: number): void {
+    if (damage <= 0 || animal.hp <= 0) {
+      return;
+    }
+    animal.hp -= damage;
+    if (animal.hp > 0) {
+      return;
+    }
+
+    animal.hp = 0;
+    const idx = this.wildlife.indexOf(animal);
+    if (idx !== -1) {
+      this.wildlife.splice(idx, 1);
+    }
+    this.wildlifeById.delete(animal.id);
+
+    // Collect villagers who were actively hunting this animal before clearing targets
+    const hunters: Unit[] = [];
+    for (const u of this.units) {
+      if (u.targetWildlifeId === animal.id) {
+        if (u.type === 'villager' && u.huntingWildlife && u.hp > 0) {
+          hunters.push(u);
+        }
+        u.targetWildlifeId = null;
+        u.huntingWildlife = false;
+      }
+    }
+
+    // Spawn a non-blocking food carcass ResourceNode at animal's tile (or nearest free grass tile)
+    let spawnTx = Math.floor(animal.x);
+    let spawnTy = Math.floor(animal.y);
+    const isFreeCarcassTile = (tx: number, ty: number): boolean => {
+      if (!this.map.isPassable(tx, ty)) return false;
+      const key = ty * this.map.width + tx;
+      return !this.resourceByTile.has(key) && !this.buildingByTile.has(key);
+    };
+
+    if (!isFreeCarcassTile(spawnTx, spawnTy)) {
+      const nearby = findNearestPassableTile(this.map, spawnTx, spawnTy);
+      if (nearby && isFreeCarcassTile(nearby.tx, nearby.ty)) {
+        spawnTx = nearby.tx;
+        spawnTy = nearby.ty;
+      } else {
+        // Search 3x3 ring for an empty passable tile
+        let found = false;
+        for (let r = 1; r <= 3 && !found; r += 1) {
+          for (let dy = -r; dy <= r && !found; dy += 1) {
+            for (let dx = -r; dx <= r && !found; dx += 1) {
+              if (isFreeCarcassTile(spawnTx + dx, spawnTy + dy)) {
+                spawnTx += dx;
+                spawnTy += dy;
+                found = true;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const carcassKind = carcassKindForWildlife(animal.kind);
+    const carcass = this.addResourceNode('food', spawnTx, spawnTy, animal.foodYield, carcassKind);
+    if (carcass) {
+      this.wildlifeGeneratedResources.food += carcass.initialAmount;
+      for (const hunter of hunters) {
+        this.handleGatherCommand(hunter.playerId, [hunter.id], carcass.id);
+      }
+    }
+  }
+
   private updateCombat(dtSec: number): void {
     // Iterate over a snapshot because units may die and be removed mid-loop
     const snapshot = [...this.units];
@@ -1126,13 +1543,14 @@ export class GameWorld {
         }
       }
 
-      // 1. Idle combat units auto-acquire enemies in aggroRange (Villagers NEVER auto-aggro!)
+      // 1. Idle combat units auto-acquire enemies/lions in aggroRange (Villagers NEVER auto-aggro!)
       if (unit.state === 'idle') {
         if (unit.type !== 'villager') {
           const found = this.findNearestEnemyTarget(unit, COMBAT_CONFIG.aggroRange);
           if (found) {
             unit.state = 'attacking';
             unit.targetUnitId = found.unit?.id ?? null;
+            unit.targetWildlifeId = found.wildlife?.id ?? null;
             unit.targetBuildingId = found.building?.id ?? null;
             unit.isExplicitTarget = false;
             unit.chaseOrigin = { x: unit.x, y: unit.y };
@@ -1142,13 +1560,14 @@ export class GameWorld {
         continue;
       }
 
-      // 2. Attack-moving combat units scan for enemies along the route
+      // 2. Attack-moving combat units scan for enemies/lions along the route
       if (unit.state === 'attack_moving') {
         if (unit.type !== 'villager') {
           const found = this.findNearestEnemyTarget(unit, COMBAT_CONFIG.aggroRange);
           if (found) {
             unit.state = 'attacking';
             unit.targetUnitId = found.unit?.id ?? null;
+            unit.targetWildlifeId = found.wildlife?.id ?? null;
             unit.targetBuildingId = found.building?.id ?? null;
             unit.isExplicitTarget = false;
             unit.chaseOrigin = { x: unit.x, y: unit.y };
@@ -1167,6 +1586,7 @@ export class GameWorld {
         const leashDist = Math.hypot(unit.x - unit.chaseOrigin.x, unit.y - unit.chaseOrigin.y);
         if (leashDist > COMBAT_CONFIG.autoChaseLeashRange) {
           unit.targetUnitId = null;
+          unit.targetWildlifeId = null;
           unit.targetBuildingId = null;
           if (unit.attackMoveTarget) {
             const dest = unit.attackMoveTarget;
@@ -1181,7 +1601,7 @@ export class GameWorld {
         }
       }
 
-      // 4. Resolve current target (enemy unit or enemy building)
+      // 4. Resolve current target (enemy unit, wildlife, or enemy building)
       let targetUnit: Unit | undefined;
       if (unit.targetUnitId !== null) {
         const candidate = this.unitById.get(unit.targetUnitId);
@@ -1190,15 +1610,23 @@ export class GameWorld {
         }
       }
 
+      let targetWildlife: Wildlife | undefined;
+      if (!targetUnit && unit.targetWildlifeId !== null) {
+        const candidate = this.wildlifeById.get(unit.targetWildlifeId);
+        if (candidate && candidate.hp > 0) {
+          targetWildlife = candidate;
+        }
+      }
+
       let targetBuilding: Building | undefined;
-      if (!targetUnit && unit.targetBuildingId !== null) {
+      if (!targetUnit && !targetWildlife && unit.targetBuildingId !== null) {
         const candidate = this.buildingById.get(unit.targetBuildingId);
         if (candidate && candidate.playerId !== unit.playerId && candidate.hp > 0) {
           targetBuilding = candidate;
         }
       }
 
-      if (!targetUnit && !targetBuilding) {
+      if (!targetUnit && !targetWildlife && !targetBuilding) {
         this.resumeOrStopAfterCombat(unit);
         continue;
       }
@@ -1238,6 +1666,45 @@ export class GameWorld {
           if (unit.path.length === 0 || unit.chaseRepathTicks <= 0) {
             unit.chaseRepathTicks = COMBAT_CONFIG.chaseRepathTicks;
             this.assignCombatUnitApproach(unit, targetUnit);
+          } else {
+            unit.chaseRepathTicks -= 1;
+          }
+        }
+        continue;
+      }
+
+      if (targetWildlife) {
+        if (this.isWildlifeInWeaponRange(unit, targetWildlife)) {
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.goal = null;
+          unit.vx = 0;
+          unit.vy = 0;
+
+          if (unit.attackCooldown <= 0) {
+            unit.attackCooldown = stats.attackIntervalSec;
+            if (stats.isRanged) {
+              this.spawnProjectile(
+                unit.playerId,
+                unit.type,
+                unit.attack,
+                unit.x,
+                unit.y,
+                targetWildlife.x,
+                targetWildlife.y,
+                COMBAT_CONFIG.archerProjectileSpeed,
+                unit.range + COMBAT_CONFIG.projectileRangeOvershoot
+              );
+            } else {
+              unit.attackFlashTicks = COMBAT_CONFIG.attackFlashTicks;
+              unit.attackFlashTarget = { x: targetWildlife.x, y: targetWildlife.y };
+              this.applyDamageToWildlife(targetWildlife, unit.attack);
+            }
+          }
+        } else {
+          if (unit.path.length === 0 || unit.chaseRepathTicks <= 0) {
+            unit.chaseRepathTicks = COMBAT_CONFIG.chaseRepathTicks;
+            this.assignCombatPointApproach(unit, targetWildlife.x, targetWildlife.y);
           } else {
             unit.chaseRepathTicks -= 1;
           }
@@ -1301,7 +1768,7 @@ export class GameWorld {
 
       const center = getBuildingCenter(building);
       const maxRangeSq = TOWER_COMBAT_STATS.range * TOWER_COMBAT_STATS.range;
-      let nearestEnemy: Unit | null = null;
+      let nearestEnemy: { readonly x: number; readonly y: number } | null = null;
       let bestDistSq = maxRangeSq;
 
       for (const u of this.units) {
@@ -1310,6 +1777,17 @@ export class GameWorld {
         if (distSq <= bestDistSq) {
           bestDistSq = distSq;
           nearestEnemy = u;
+        }
+      }
+
+      if (!nearestEnemy) {
+        for (const w of this.wildlife) {
+          if (!w.aggressive || w.hp <= 0) continue;
+          const distSq = (w.x - center.x) ** 2 + (w.y - center.y) ** 2;
+          if (distSq <= bestDistSq) {
+            bestDistSq = distSq;
+            nearestEnemy = w;
+          }
         }
       }
 
@@ -1392,7 +1870,28 @@ export class GameWorld {
         continue;
       }
 
-      // 2. Check swept collision against enemy buildings
+      // 2. Check swept collision against wildlife
+      let hitWildlife: Wildlife | null = null;
+      let bestWildDist = Infinity;
+      for (const w of this.wildlife) {
+        if (w.hp <= 0) continue;
+        const dSeg = distancePointToSegment(w.x, w.y, prevX, prevY, nextX, nextY);
+        if (dSeg <= p.hitRadius + w.radius) {
+          const dStart = (w.x - prevX) ** 2 + (w.y - prevY) ** 2;
+          if (dStart < bestWildDist) {
+            bestWildDist = dStart;
+            hitWildlife = w;
+          }
+        }
+      }
+
+      if (hitWildlife) {
+        this.applyDamageToWildlife(hitWildlife, p.baseDamage);
+        this.projectiles.splice(i, 1);
+        continue;
+      }
+
+      // 3. Check swept collision against enemy buildings
       let hitBuilding: Building | null = null;
       for (const b of this.buildings) {
         if (b.playerId === p.playerId || b.hp <= 0) continue;
@@ -1446,6 +1945,11 @@ export class GameWorld {
     for (const u of this.units) {
       if (u.targetUnitId === unit.id) {
         u.targetUnitId = null;
+      }
+    }
+    for (const w of this.wildlife) {
+      if (w.targetUnitId === unit.id) {
+        w.targetUnitId = null;
       }
     }
   }
@@ -1875,6 +2379,10 @@ export class GameWorld {
       return;
     }
 
+    if (building.ageResearchActive) {
+      return;
+    }
+
     const bStats = BUILDING_STATS[building.type];
     if (!bStats.trainableUnits.includes(unitType)) {
       return;
@@ -1893,6 +2401,76 @@ export class GameWorld {
 
     this.deductResources(playerId, uStats.cost);
     building.trainQueue.push(unitType);
+  }
+
+  private handleAdvanceAgeCommand(playerId: PlayerId, buildingId: number): void {
+    if (this.playerAge[playerId] >= 2) {
+      return;
+    }
+    if (this.isPlayerAdvancingAge(playerId)) {
+      return;
+    }
+    const building = this.buildingById.get(buildingId);
+    if (
+      !building ||
+      building.playerId !== playerId ||
+      building.type !== 'town_center' ||
+      !building.isComplete
+    ) {
+      return;
+    }
+
+    // Settled rule: lock Age 2 button while TC has villagers in training queue
+    if (building.trainQueue.length > 0) {
+      this.emitNotification(playerId, 'age_queue_blocked');
+      return;
+    }
+
+    if (!this.hasResources(playerId, AGE_2_CONFIG.cost)) {
+      this.emitNotification(playerId, 'insufficient_resources');
+      return;
+    }
+
+    this.deductResources(playerId, AGE_2_CONFIG.cost);
+    building.ageResearchActive = true;
+    building.ageResearchProgress = 0;
+  }
+
+  private handleCancelAdvanceAgeCommand(playerId: PlayerId, buildingId: number): void {
+    const building = this.buildingById.get(buildingId);
+    if (!building || building.playerId !== playerId || !building.ageResearchActive) {
+      return;
+    }
+
+    building.ageResearchActive = false;
+    building.ageResearchProgress = 0;
+    const rate = AGE_2_CONFIG.cancelRefundRate;
+    this.refundResources(playerId, {
+      wood: Math.floor(AGE_2_CONFIG.cost.wood * rate),
+      food: Math.floor(AGE_2_CONFIG.cost.food * rate),
+      gold: Math.floor(AGE_2_CONFIG.cost.gold * rate),
+      stone: Math.floor(AGE_2_CONFIG.cost.stone * rate),
+    });
+  }
+
+  private completeAge2ForPlayer(playerId: PlayerId): void {
+    if (this.playerAge[playerId] >= 2) {
+      return;
+    }
+    this.playerAge[playerId] = 2;
+
+    // Apply +10% maxHp (and add delta to current hp) and +10% attack to all existing units
+    for (const u of this.units) {
+      if (u.playerId !== playerId || u.hp <= 0) continue;
+      const oldMax = u.maxHp;
+      const newMax = Math.round(oldMax * AGE_2_CONFIG.unitHpMultiplier);
+      u.maxHp = newMax;
+      u.hp = Math.min(newMax, u.hp + (newMax - oldMax));
+      u.attack = Math.round(u.attack * AGE_2_CONFIG.unitAttackMultiplier);
+    }
+
+    // Notify ONLY the advancing player (keeps opponent's Age 2 secret for fog of war)
+    this.emitNotification(playerId, 'age_2_reached');
   }
 
   private handleCancelTrainCommand(
@@ -2236,7 +2814,28 @@ export class GameWorld {
 
   private updateTrainingQueues(dtSec: number): void {
     for (const building of this.buildings) {
-      if (!building.isComplete || building.trainQueue.length === 0) {
+      if (!building.isComplete) {
+        building.trainProgress = 0;
+        building.pausedByPopCap = false;
+        continue;
+      }
+
+      if (building.ageResearchActive) {
+        building.trainProgress = 0;
+        building.pausedByPopCap = false;
+        building.ageResearchProgress = Math.min(
+          1,
+          building.ageResearchProgress + dtSec / AGE_2_CONFIG.researchTimeSec
+        );
+        if (building.ageResearchProgress >= 1) {
+          building.ageResearchActive = false;
+          building.ageResearchProgress = 0;
+          this.completeAge2ForPlayer(building.playerId);
+        }
+        continue;
+      }
+
+      if (building.trainQueue.length === 0) {
         building.trainProgress = 0;
         building.pausedByPopCap = false;
         continue;
@@ -2549,7 +3148,9 @@ export class GameWorld {
     }
     this.resourceById.delete(node.id);
     this.resourceByTile.delete(node.ty * this.map.width + node.tx);
-    this.map.setTileBlocked(node.tx, node.ty, false);
+    if (node.blocksMovement && node.sourceKind !== 'fish') {
+      this.map.setTileBlocked(node.tx, node.ty, false);
+    }
   }
 
   private handleNodeDepletedForUnit(unit: Unit): void {
@@ -2592,6 +3193,26 @@ export class GameWorld {
     }
 
     candidates.sort((a, b) => a.distSq - b.distSq);
+
+    // If gathering food, check if a passive chicken/duck is closer than the nearest static food node
+    if (type === 'food') {
+      const huntRadSq = WILDLIFE_GEN_CONFIG.autoHuntSearchRadius ** 2;
+      let nearestPoultry: Wildlife | null = null;
+      let nearestPoultryDistSq = huntRadSq;
+      for (const w of this.wildlife) {
+        if (w.aggressive || w.hp <= 0) continue;
+        const dSq = (w.x - fromPos.x) ** 2 + (w.y - fromPos.y) ** 2;
+        if (dSq < nearestPoultryDistSq) {
+          nearestPoultryDistSq = dSq;
+          nearestPoultry = w;
+        }
+      }
+      const nearestNodeDistSq = candidates[0]?.distSq ?? Infinity;
+      if (nearestPoultry && nearestPoultryDistSq < nearestNodeDistSq) {
+        this.handleHuntCommand(unit.playerId, [unit.id], nearestPoultry.id);
+        return true;
+      }
+    }
 
     for (const { node } of candidates) {
       const adj = getResourceAdjacentPassableTiles(this.map, node);
@@ -2703,7 +3324,7 @@ export class GameWorld {
         }
 
         const stats = RESOURCE_STATS[node.type];
-        unit.gatherProgress += stats.gatherRate * dtSec;
+        unit.gatherProgress += node.gatherRate * dtSec;
 
         if (unit.gatherProgress >= 1) {
           const room = stats.carryCapacity - unit.carryAmount;

@@ -134,7 +134,8 @@ describe('Stage 4: Construction, Repair, Population Cap, Training Queue & Rally 
     // Deducted 30 wood immediately
     expect(world.getPlayerResources(0).wood).toBe(170);
     // Incomplete house does NOT grant +4 pop yet
-    expect(world.getPopulation(0).cap).toBe(5);
+    const tcPop = BUILDING_STATS.town_center.populationBonus;
+    expect(world.getPopulation(0).cap).toBe(tcPop);
     // Tiles blocked immediately
     expect(world.map.isPassable(10, 10)).toBe(false);
 
@@ -156,12 +157,12 @@ describe('Stage 4: Construction, Repair, Population Cap, Training Queue & Rally 
     expect(v1.queuedBuildIds).toEqual([house2!.id]);
     expect(v2.targetBuildingId).toBe(house2!.id);
 
-    // Run simulation: both houses should finish cleanly and pop cap becomes 5 + 4 + 4 = 13
+    // Run simulation: both houses should finish cleanly and pop cap becomes tcPop + 4 + 4
     stepSeconds(world, 25);
     expect(house1!.isComplete).toBe(true);
     expect(house1!.hp).toBe(BUILDING_STATS.house.maxHp);
     expect(house2!.isComplete).toBe(true);
-    expect(world.getPopulation(0).cap).toBe(13);
+    expect(world.getPopulation(0).cap).toBe(tcPop + BUILDING_STATS.house.populationBonus * 2);
 
     // Verify 2 builders build 1.5x faster than 1 builder on a fresh Barracks (30s / 1.5 = 20s)
     const v3 = world.spawnUnit(0, 'villager', 17.5, 10.5);
@@ -341,10 +342,11 @@ describe('Stage 4: Construction, Repair, Population Cap, Training Queue & Rally 
     const world = createOpenWorld(32);
     const tc = world.addBuilding(0, 'town_center', 6, 6, true);
     const barracks = world.addBuilding(0, 'barracks', 12, 6, true);
-    world.spawnUnit(0, 'villager', 5.5, 6.5);
-    world.spawnUnit(0, 'villager', 5.5, 7.5);
-    world.spawnUnit(0, 'villager', 5.5, 8.5);
-    expect(world.getPopulation(0)).toEqual({ used: 3, cap: 5, maxCap: 50 });
+    // Spawn 6 villagers against TC +8 cap (6/8) so 2 train -> 8/8 and 3rd pauses at 100%
+    for (let i = 0; i < 6; i += 1) {
+      world.spawnUnit(0, 'villager', 5.5, 6.5 + i * 0.6);
+    }
+    expect(world.getPopulation(0)).toEqual({ used: 6, cap: 8, maxCap: 50 });
 
     // Queue 10 villagers -> 11th rejected with queue_full
     world.setPlayerResources(0, { wood: 500, food: 1000, gold: 500, stone: 0 });
@@ -405,9 +407,9 @@ describe('Stage 4: Construction, Repair, Population Cap, Training Queue & Rally 
       resourceId: woodNode.id,
     });
 
-    // Advance 65s: 2 villagers spawn (3 -> 5/5), 3rd reaches 100% and pauses due to pop cap!
+    // Advance 65s: 2 villagers spawn (6 -> 8/8), 3rd reaches 100% and pauses due to pop cap!
     stepSeconds(world, 65);
-    expect(world.getPopulation(0).used).toBe(5);
+    expect(world.getPopulation(0).used).toBe(8);
     expect(tc.trainQueue.length).toBe(1);
     expect(tc.trainProgress).toBe(1);
     expect(tc.pausedByPopCap).toBe(true);
@@ -419,10 +421,10 @@ describe('Stage 4: Construction, Repair, Population Cap, Training Queue & Rally 
       .filter((u) => u.playerId === 0 && u.targetResourceId === woodNode.id);
     expect(ralliedVillagers.length).toBeGreaterThanOrEqual(2);
 
-    // Complete a House (+4 pop -> 5/9): the paused 3rd villager immediately spawns on the next tick!
+    // Complete a House (+4 pop -> 8/12): the paused 3rd villager immediately spawns on the next tick!
     world.addBuilding(0, 'house', 2, 2, true);
     world.step(DT);
-    expect(world.getPopulation(0)).toEqual({ used: 6, cap: 9, maxCap: 50 });
+    expect(world.getPopulation(0)).toEqual({ used: 9, cap: 12, maxCap: 50 });
     expect(tc.trainQueue.length).toBe(0);
     expect(tc.pausedByPopCap).toBe(false);
 
