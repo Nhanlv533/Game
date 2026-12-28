@@ -2,6 +2,10 @@ export const SIMULATION_CONFIG = {
   tickRate: 20,
   maxDeltaMs: 250,
   defaultSeed: 20260101,
+  minSpeed: 1,
+  maxSpeed: 10,
+  defaultSpeed: 1,
+  quickSpeedSteps: [1, 2, 4, 8, 10] as const,
 } as const;
 
 export const MAP_CONFIG = {

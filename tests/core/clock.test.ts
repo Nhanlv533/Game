@@ -56,4 +56,24 @@ describe('FixedClock', () => {
     expect(clock.getTick()).toBe(0);
     expect(clock.getAlpha()).toBe(0);
   });
+
+  it('scales simulated ticks accurately with speedMultiplier from x1 to x10', () => {
+    for (const speed of [1, 2, 5, 10]) {
+      const clock = new FixedClock(20);
+      let count = 0;
+      for (let frame = 0; frame < 60; frame += 1) {
+        clock.advance(1000 / 60, () => {
+          count += 1;
+        }, speed);
+      }
+      clock.advance(0.01, () => {
+        count += 1;
+      }, speed);
+      expect(count).toBe(20 * speed);
+    }
+
+    const clock = new FixedClock(20);
+    expect(clock.advance(100, () => {}, 0)).toBe(0);
+    expect(clock.advance(100, () => {}, -2)).toBe(0);
+  });
 });

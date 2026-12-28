@@ -7,7 +7,12 @@ import {
   type Unit,
 } from '../core';
 import type { BuildingType } from '../data/buildings';
-import { CAMERA_CONFIG, ISO_CONFIG, TERRAIN_VISUAL_CONFIG } from '../data/config';
+import {
+  CAMERA_CONFIG,
+  ISO_CONFIG,
+  SIMULATION_CONFIG,
+  TERRAIN_VISUAL_CONFIG,
+} from '../data/config';
 import type { ResourcePool, ResourceType } from '../data/resources';
 import {
   CameraController,
@@ -59,6 +64,7 @@ export class MapScene extends Phaser.Scene {
   private selectedTile: TilePos | null = null;
   private overlayDirty = true;
   private lastResourceSnapshot = '';
+  private gameSpeed: number = SIMULATION_CONFIG.defaultSpeed;
 
   constructor(world: GameWorld, callbacks: MapSceneCallbacks = {}) {
     super({ key: 'MapScene' });
@@ -187,14 +193,19 @@ export class MapScene extends Phaser.Scene {
   }
 
   override update(_time: number, delta: number): void {
-    const stepped = this.clock.advance(delta, (_tick, dtSec) => {
-      this.world.step(dtSec);
-    });
+    const stepped = this.clock.advance(
+      delta,
+      (_tick, dtSec) => {
+        this.world.step(dtSec);
+      },
+      this.gameSpeed
+    );
 
     if (stepped > 0) {
       this.emitResourcesIfChanged();
     }
 
+    // Camera movement remains at real-time speed regardless of simulation speed
     this.cameraController.update(delta / 1000);
 
     if (this.overlayDirty) {
@@ -213,6 +224,29 @@ export class MapScene extends Phaser.Scene {
       this.selectionController.getSelectedIds(),
       delta
     );
+  }
+
+  getGameSpeed(): number {
+    return this.gameSpeed;
+  }
+
+  setGameSpeed(speed: number): number {
+    const clamped = Math.max(
+      SIMULATION_CONFIG.minSpeed,
+      Math.min(SIMULATION_CONFIG.maxSpeed, Math.round(speed))
+    );
+    this.gameSpeed = clamped;
+    return this.gameSpeed;
+  }
+
+  stepGameSpeed(delta: 1 | -1): number {
+    return this.setGameSpeed(this.gameSpeed + delta);
+  }
+
+  cycleQuickGameSpeed(): number {
+    const presets = SIMULATION_CONFIG.quickSpeedSteps;
+    const next = presets.find((p) => p > this.gameSpeed) ?? presets[0];
+    return this.setGameSpeed(next);
   }
 
   setEdgeScrollEnabled(enabled: boolean): void {

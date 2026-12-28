@@ -1,4 +1,5 @@
 import type { Unit } from '../core';
+import { SIMULATION_CONFIG } from '../data/config';
 import { DEFAULT_LOCALE, t, type Locale, type TranslationKey } from '../data/i18n';
 import { STARTING_RESOURCES, type ResourcePool } from '../data/resources';
 import type { SelectionBoxRect } from '../input';
@@ -11,6 +12,9 @@ export interface MapHudCallbacks {
   readonly onResetCamera: () => void;
   readonly onZoomIn: () => void;
   readonly onZoomOut: () => void;
+  readonly onSpeedUp: () => void;
+  readonly onSpeedDown: () => void;
+  readonly onSpeedCycle: () => void;
 }
 
 export class MapHud {
@@ -25,6 +29,7 @@ export class MapHud {
     pointerInsideCanvas: false,
   };
   private zoom = 1;
+  private gameSpeed: number = SIMULATION_CONFIG.defaultSpeed;
   private edgeScrollEnabled = false;
   private fullscreenActive = false;
 
@@ -43,6 +48,7 @@ export class MapHud {
   private readonly hoverValueEl: HTMLElement | null;
   private readonly zoomLabelEl: HTMLElement | null;
   private readonly zoomValueEl: HTMLElement | null;
+  private readonly speedLabelEl: HTMLElement | null;
   private readonly hintEl: HTMLElement | null;
   private readonly selectionBoxEl: HTMLElement | null;
 
@@ -52,6 +58,9 @@ export class MapHud {
   private readonly resetCameraButton: HTMLButtonElement | null;
   private readonly zoomInButton: HTMLButtonElement | null;
   private readonly zoomOutButton: HTMLButtonElement | null;
+  private readonly speedUpButton: HTMLButtonElement | null;
+  private readonly speedDownButton: HTMLButtonElement | null;
+  private readonly speedCycleButton: HTMLButtonElement | null;
 
   constructor(callbacks: MapHudCallbacks) {
     this.woodLabelEl = document.getElementById('res-wood-label');
@@ -69,6 +78,7 @@ export class MapHud {
     this.hoverValueEl = document.getElementById('hud-hover-value');
     this.zoomLabelEl = document.getElementById('hud-zoom-label');
     this.zoomValueEl = document.getElementById('hud-zoom-value');
+    this.speedLabelEl = document.getElementById('hud-speed-label');
     this.hintEl = document.getElementById('hud-controls-hint');
     this.selectionBoxEl = document.getElementById('selection-box');
 
@@ -78,6 +88,9 @@ export class MapHud {
     this.resetCameraButton = document.getElementById('reset-camera-btn') as HTMLButtonElement | null;
     this.zoomInButton = document.getElementById('zoom-in-btn') as HTMLButtonElement | null;
     this.zoomOutButton = document.getElementById('zoom-out-btn') as HTMLButtonElement | null;
+    this.speedUpButton = document.getElementById('speed-up-btn') as HTMLButtonElement | null;
+    this.speedDownButton = document.getElementById('speed-down-btn') as HTMLButtonElement | null;
+    this.speedCycleButton = document.getElementById('speed-cycle-btn') as HTMLButtonElement | null;
 
     this.localeButton?.addEventListener('click', callbacks.onToggleLocale);
     this.edgeScrollButton?.addEventListener('click', callbacks.onToggleEdgeScroll);
@@ -85,6 +98,9 @@ export class MapHud {
     this.resetCameraButton?.addEventListener('click', callbacks.onResetCamera);
     this.zoomInButton?.addEventListener('click', callbacks.onZoomIn);
     this.zoomOutButton?.addEventListener('click', callbacks.onZoomOut);
+    this.speedUpButton?.addEventListener('click', callbacks.onSpeedUp);
+    this.speedDownButton?.addEventListener('click', callbacks.onSpeedDown);
+    this.speedCycleButton?.addEventListener('click', callbacks.onSpeedCycle);
 
     this.render();
   }
@@ -130,6 +146,11 @@ export class MapHud {
     this.renderCamera();
   }
 
+  setGameSpeed(speed: number): void {
+    this.gameSpeed = speed;
+    this.renderSpeed();
+  }
+
   setFullscreen(active: boolean): void {
     this.fullscreenActive = active;
     this.renderFullscreen();
@@ -144,6 +165,7 @@ export class MapHud {
     if (this.unitsLabelEl) this.unitsLabelEl.textContent = t('selectedUnitsLabel', this.locale);
     if (this.hoverLabelEl) this.hoverLabelEl.textContent = t('hoveredTileLabel', this.locale);
     if (this.zoomLabelEl) this.zoomLabelEl.textContent = t('zoomLabel', this.locale);
+    if (this.speedLabelEl) this.speedLabelEl.textContent = t('speedLabel', this.locale);
     if (this.hintEl) this.hintEl.textContent = t('controlsHint', this.locale);
     if (this.localeButton) this.localeButton.textContent = t('languageToggle', this.locale);
     if (this.resetCameraButton) this.resetCameraButton.textContent = t('resetCamera', this.locale);
@@ -152,6 +174,7 @@ export class MapHud {
     this.renderSelectedUnits();
     this.renderHover();
     this.renderCamera();
+    this.renderSpeed();
     this.renderFullscreen();
   }
 
@@ -214,6 +237,19 @@ export class MapHud {
         this.locale
       );
       this.edgeScrollButton.dataset.active = String(this.edgeScrollEnabled);
+    }
+  }
+
+  private renderSpeed(): void {
+    if (this.speedCycleButton) {
+      this.speedCycleButton.textContent = `${this.gameSpeed}×`;
+      this.speedCycleButton.dataset.fast = String(this.gameSpeed > 1);
+    }
+    if (this.speedDownButton) {
+      this.speedDownButton.disabled = this.gameSpeed <= SIMULATION_CONFIG.minSpeed;
+    }
+    if (this.speedUpButton) {
+      this.speedUpButton.disabled = this.gameSpeed >= SIMULATION_CONFIG.maxSpeed;
     }
   }
 

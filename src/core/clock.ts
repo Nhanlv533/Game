@@ -29,16 +29,21 @@ export class FixedClock {
   }
 
   /**
-   * Advances simulation by frame deltaMs, invoking onTick for each fixed step.
-   * Returns the number of simulation ticks executed during this call.
+   * Advances simulation by frame deltaMs (scaled by speedMultiplier), invoking onTick for each fixed step.
+   * Raw frame delta is clamped to maxDeltaMs before scaling so high speeds stay accurate at 30-60 FPS
+   * while tab-switch stalls remain bounded.
    */
-  advance(deltaMs: number, onTick: (tick: number, dtSec: number) => void): number {
-    if (!Number.isFinite(deltaMs) || deltaMs <= 0) {
+  advance(
+    deltaMs: number,
+    onTick: (tick: number, dtSec: number) => void,
+    speedMultiplier: number = 1
+  ): number {
+    if (!Number.isFinite(deltaMs) || deltaMs <= 0 || !Number.isFinite(speedMultiplier) || speedMultiplier <= 0) {
       return 0;
     }
 
-    const clampedDelta = Math.min(deltaMs, this.maxDeltaMs);
-    this.accumulatorMs += clampedDelta;
+    const clampedRawDelta = Math.min(deltaMs, this.maxDeltaMs);
+    this.accumulatorMs += clampedRawDelta * speedMultiplier;
 
     let stepped = 0;
     while (this.accumulatorMs >= this.tickDurationMs) {

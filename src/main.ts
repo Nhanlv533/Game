@@ -93,6 +93,15 @@ const hud = new MapHud({
   onZoomOut: () => {
     mapScene.zoomByStep(-1);
   },
+  onSpeedUp: () => {
+    hud.setGameSpeed(mapScene.stepGameSpeed(1));
+  },
+  onSpeedDown: () => {
+    hud.setGameSpeed(mapScene.stepGameSpeed(-1));
+  },
+  onSpeedCycle: () => {
+    hud.setGameSpeed(mapScene.cycleQuickGameSpeed());
+  },
 });
 
 document.addEventListener('fullscreenchange', () => {
