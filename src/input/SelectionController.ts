@@ -1,4 +1,4 @@
-import type { Building, GridPos, PlayerId, TilePos, Unit } from '../core';
+import type { Building, GridPos, PlayerId, ResourceNode, TilePos, Unit } from '../core';
 import type { BuildingType } from '../data/buildings';
 import { CAMERA_CONFIG, ISO_CONFIG, SELECTION_CONFIG } from '../data/config';
 import { UNIT_STATS } from '../data/units';
@@ -25,8 +25,10 @@ export interface SelectionControllerCallbacks {
   readonly isSpaceHeld: () => boolean;
   readonly getUnits: () => readonly Unit[];
   readonly getBuildingAtTile: (tx: number, ty: number) => Building | undefined;
+  readonly getResourceAtTile: (tx: number, ty: number) => ResourceNode | undefined;
   readonly onSelectionChange: (selectedIds: readonly number[]) => void;
   readonly onSelectedBuildingChange: (buildingId: number | null) => void;
+  readonly onSelectedResourceChange: (resourceId: number | null) => void;
   readonly onPlacementModeChange: (buildingType: BuildingType | null) => void;
   readonly onPlaceBuilding: (
     buildingType: BuildingType,
@@ -73,6 +75,7 @@ export class SelectionController {
   private readonly selectedIds = new Set<number>();
   private readonly controlGroups = new Map<number, number[]>();
   private selectedBuildingId: number | null = null;
+  private selectedResourceId: number | null = null;
   private placementBuildingType: BuildingType | null = null;
 
   private leftDown = false;
@@ -110,6 +113,10 @@ export class SelectionController {
     return this.selectedBuildingId;
   }
 
+  getSelectedResourceId(): number | null {
+    return this.selectedResourceId;
+  }
+
   getPlacementBuildingType(): BuildingType | null {
     return this.placementBuildingType;
   }
@@ -137,10 +144,30 @@ export class SelectionController {
       this.selectedIds.clear();
       this.emitSelection();
     }
+    if (buildingId !== null && this.selectedResourceId !== null) {
+      this.selectedResourceId = null;
+      this.callbacks.onSelectedResourceChange(null);
+    }
     this.cancelBuildPlacement();
     if (this.selectedBuildingId !== buildingId) {
       this.selectedBuildingId = buildingId;
       this.callbacks.onSelectedBuildingChange(buildingId);
+    }
+  }
+
+  selectResource(resourceId: number | null): void {
+    if (resourceId !== null && this.selectedIds.size > 0) {
+      this.selectedIds.clear();
+      this.emitSelection();
+    }
+    if (resourceId !== null && this.selectedBuildingId !== null) {
+      this.selectedBuildingId = null;
+      this.callbacks.onSelectedBuildingChange(null);
+    }
+    this.cancelBuildPlacement();
+    if (this.selectedResourceId !== resourceId) {
+      this.selectedResourceId = resourceId;
+      this.callbacks.onSelectedResourceChange(resourceId);
     }
   }
 
@@ -153,6 +180,10 @@ export class SelectionController {
     if (this.selectedBuildingId !== null) {
       this.selectedBuildingId = null;
       this.callbacks.onSelectedBuildingChange(null);
+    }
+    if (this.selectedResourceId !== null) {
+      this.selectedResourceId = null;
+      this.callbacks.onSelectedResourceChange(null);
     }
   }
 
@@ -245,7 +276,7 @@ export class SelectionController {
       return;
     }
 
-    // Left-click: start unit/building selection or drag box (unless Space-panning)
+    // Left-click: start unit/building/resource selection or drag box (unless Space-panning)
     if (event.button === 0 && !this.callbacks.isSpaceHeld() && !this.callbacks.isCameraPanning()) {
       this.leftDown = true;
       this.isDraggingBox = false;
@@ -401,6 +432,10 @@ export class SelectionController {
       this.selectedBuildingId = null;
       this.callbacks.onSelectedBuildingChange(null);
     }
+    if (this.selectedResourceId !== null) {
+      this.selectedResourceId = null;
+      this.callbacks.onSelectedResourceChange(null);
+    }
 
     this.selectedIds.clear();
     let sumX = 0;
@@ -464,6 +499,32 @@ export class SelectionController {
     return null;
   }
 
+  private pickResourceNode(sx: number, sy: number, view: CameraView): ResourceNode | null {
+    const directTile = screenToTile(sx, sy, view, this.mapWidth, this.mapHeight, ISO_CONFIG);
+    if (directTile) {
+      const node = this.callbacks.getResourceAtTile(directTile.tx, directTile.ty);
+      if (node && node.remaining > 0) {
+        return node;
+      }
+    }
+    // Slight vertical canopy/ore fallback for tall trees & mineral piles
+    const tallTile = screenToTile(
+      sx,
+      sy + 10 * view.zoom,
+      view,
+      this.mapWidth,
+      this.mapHeight,
+      ISO_CONFIG
+    );
+    if (tallTile) {
+      const node = this.callbacks.getResourceAtTile(tallTile.tx, tallTile.ty);
+      if (node && node.remaining > 0) {
+        return node;
+      }
+    }
+    return null;
+  }
+
   private handleSingleClick(sx: number, sy: number, shiftHeld: boolean): void {
     const view = this.callbacks.getCameraView();
     const units = this.callbacks.getUnits();
@@ -496,16 +557,19 @@ export class SelectionController {
     if (!bestUnit) {
       this.lastClickUnitId = null;
 
-      // Check for clicking an owned building
       if (!shiftHeld) {
         const clickedBuilding = this.pickOwnBuilding(sx, sy, view);
         if (clickedBuilding) {
           this.selectBuilding(clickedBuilding.id);
           return;
         }
-      }
 
-      if (!shiftHeld) {
+        const clickedResource = this.pickResourceNode(sx, sy, view);
+        if (clickedResource) {
+          this.selectResource(clickedResource.id);
+          return;
+        }
+
         if (this.selectedIds.size > 0) {
           this.selectedIds.clear();
           this.emitSelection();
@@ -514,14 +578,22 @@ export class SelectionController {
           this.selectedBuildingId = null;
           this.callbacks.onSelectedBuildingChange(null);
         }
+        if (this.selectedResourceId !== null) {
+          this.selectedResourceId = null;
+          this.callbacks.onSelectedResourceChange(null);
+        }
       }
       return;
     }
 
-    // Selecting unit(s) clears building selection
+    // Selecting unit(s) clears building & resource selection
     if (this.selectedBuildingId !== null) {
       this.selectedBuildingId = null;
       this.callbacks.onSelectedBuildingChange(null);
+    }
+    if (this.selectedResourceId !== null) {
+      this.selectedResourceId = null;
+      this.callbacks.onSelectedResourceChange(null);
     }
 
     const now = performance.now();
@@ -592,9 +664,15 @@ export class SelectionController {
       }
     }
 
-    if (this.selectedIds.size > 0 && this.selectedBuildingId !== null) {
-      this.selectedBuildingId = null;
-      this.callbacks.onSelectedBuildingChange(null);
+    if (this.selectedIds.size > 0) {
+      if (this.selectedBuildingId !== null) {
+        this.selectedBuildingId = null;
+        this.callbacks.onSelectedBuildingChange(null);
+      }
+      if (this.selectedResourceId !== null) {
+        this.selectedResourceId = null;
+        this.callbacks.onSelectedResourceChange(null);
+      }
     }
 
     this.emitSelection();

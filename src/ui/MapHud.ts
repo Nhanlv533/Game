@@ -1,4 +1,4 @@
-import type { Building, NotificationCode, PopulationInfo, Unit } from '../core';
+import type { Building, NotificationCode, PopulationInfo, ResourceNode, Unit } from '../core';
 import { BUILDING_CONFIG } from '../data/buildings';
 import { SIMULATION_CONFIG } from '../data/config';
 import { DEFAULT_LOCALE, t, type Locale, type TranslationKey } from '../data/i18n';
@@ -24,6 +24,7 @@ export class MapHud {
   private population: PopulationInfo = { used: 3, cap: 5, maxCap: BUILDING_CONFIG.maxPopulation };
   private selectedUnits: readonly Unit[] = [];
   private selectedBuilding: Building | null = null;
+  private selectedResource: ResourceNode | null = null;
   private hoverInfo: HoverTileInfo = {
     tile: null,
     terrain: null,
@@ -142,6 +143,11 @@ export class MapHud {
     this.renderSelectionSummary();
   }
 
+  setSelectedResource(resource: ResourceNode | null): void {
+    this.selectedResource = resource;
+    this.renderSelectionSummary();
+  }
+
   showNotification(code: NotificationCode): void {
     if (!this.toastEl) return;
     const key = `notify_${code}` as TranslationKey;
@@ -251,6 +257,12 @@ export class MapHud {
         `building_${this.selectedBuilding.type}` as TranslationKey,
         this.locale
       );
+      return;
+    }
+
+    if (this.selectedResource) {
+      const label = t(`resource_${this.selectedResource.type}` as TranslationKey, this.locale);
+      this.unitsValueEl.textContent = `${label} (${this.selectedResource.remaining})`;
       return;
     }
 

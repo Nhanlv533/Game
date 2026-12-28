@@ -40,7 +40,8 @@ export class WorldEntityRenderer {
     resources: readonly ResourceNode[],
     camera: CameraView,
     selectedBuildingId: number | null = null,
-    placementPreview: PlacementPreviewState | null = null
+    placementPreview: PlacementPreviewState | null = null,
+    selectedResourceId: number | null = null
   ): void {
     this.graphics.clear();
     this.overlayGraphics.clear();
@@ -59,9 +60,13 @@ export class WorldEntityRenderer {
 
     const visible: DrawableEntity[] = [];
     let selectedBuilding: Building | null = null;
+    let selectedResource: ResourceNode | null = null;
 
     for (const node of resources) {
       if (node.remaining <= 0) continue;
+      if (node.id === selectedResourceId) {
+        selectedResource = node;
+      }
       const center = tileCenterToWorld(node.tx, node.ty, ISO_CONFIG);
       if (center.wx < minWx || center.wx > maxWx || center.wy < minWy || center.wy > maxWy) {
         continue;
@@ -116,6 +121,10 @@ export class WorldEntityRenderer {
       if (selectedBuilding.rallyPoint) {
         this.drawRallyPoint(selectedBuilding);
       }
+    }
+
+    if (selectedResource) {
+      this.drawResourceSelectionOutline(selectedResource);
     }
 
     if (placementPreview) {
@@ -551,6 +560,23 @@ export class WorldEntityRenderer {
     og.lineTo(bottom.wx, bottom.wy);
     og.lineTo(left.wx, left.wy);
     og.closePath();
+    og.strokePath();
+  }
+
+  private drawResourceSelectionOutline(node: ResourceNode): void {
+    const og = this.overlayGraphics;
+    const [top, right, bottom, left] = getTileDiamondVertices(node.tx, node.ty, ISO_CONFIG);
+
+    og.fillStyle(0xf4d03f, 0.16);
+    og.beginPath();
+    og.moveTo(top.wx, top.wy);
+    og.lineTo(right.wx, right.wy);
+    og.lineTo(bottom.wx, bottom.wy);
+    og.lineTo(left.wx, left.wy);
+    og.closePath();
+    og.fillPath();
+
+    og.lineStyle(2.4, 0xf7dc6f, 0.98);
     og.strokePath();
   }
 

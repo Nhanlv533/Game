@@ -298,6 +298,12 @@ body,
   letter-spacing: 0.2px;
 }
 
+.cmd-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .cmd-hp {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11.5px;
@@ -450,6 +456,22 @@ body,
 
 .cmd-progress-paused {
   background: #ff6b6b;
+}
+
+.cmd-progress-res-wood {
+  background: #a17a54;
+}
+
+.cmd-progress-res-food {
+  background: #e74c3c;
+}
+
+.cmd-progress-res-gold {
+  background: #f1c40f;
+}
+
+.cmd-progress-res-stone {
+  background: #bdc3c7;
 }
 
 .cmd-pop-warning {

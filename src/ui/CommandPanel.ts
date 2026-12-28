@@ -59,6 +59,8 @@ export class CommandPanel {
   private buildStatusEl: HTMLElement | null = null;
   private progressFillEl: HTMLElement | null = null;
   private farmFoodEl: HTMLElement | null = null;
+  private resRemainingEl: HTMLElement | null = null;
+  private resBadgeEl: HTMLElement | null = null;
 
   constructor(callbacks: CommandPanelCallbacks) {
     this.rootEl = document.getElementById('command-panel');
@@ -94,6 +96,11 @@ export class CommandPanel {
       return `building|${this.locale}|${b.id}|${b.type}|${b.isComplete ? 1 : 0}|${b.trainQueue.join(',')}|${b.pausedByPopCap ? 1 : 0}|${trainAffordBits}`;
     }
 
+    const r = st.selectedResource;
+    if (r) {
+      return `resource|${this.locale}|${r.id}|${r.type}`;
+    }
+
     return 'empty';
   }
 
@@ -115,6 +122,8 @@ export class CommandPanel {
       this.buildStatusEl = null;
       this.progressFillEl = null;
       this.farmFoodEl = null;
+      this.resRemainingEl = null;
+      this.resBadgeEl = null;
 
       const hasVillager = st.selectedUnits.some((u) => u.type === 'villager');
       if (hasVillager) {
@@ -129,16 +138,40 @@ export class CommandPanel {
         return;
       }
 
+      if (st.selectedResource) {
+        root.style.display = 'flex';
+        this.renderResourcePanel(root, st);
+        return;
+      }
+
       root.style.display = 'none';
       root.replaceChildren();
       return;
     }
 
-    // Fast in-place patch for ticking HP/progress/farm values without recreating buttons
-    this.patchLiveBuildingValues(st);
+    // Fast in-place patch for ticking HP/progress/farm/resource values without recreating buttons
+    this.patchLiveValues(st);
   }
 
-  private patchLiveBuildingValues(st: CommandPanelSyncState): void {
+  private patchLiveValues(st: CommandPanelSyncState): void {
+    const node = st.selectedResource;
+    if (node) {
+      if (this.resBadgeEl) {
+        this.resBadgeEl.textContent = `${node.remaining}/${node.initialAmount}`;
+      }
+      if (this.resRemainingEl) {
+        this.resRemainingEl.textContent = t('panelResourceRemaining', this.locale, {
+          remaining: node.remaining,
+          total: node.initialAmount,
+        });
+      }
+      if (this.progressFillEl) {
+        const pct = Math.max(0, Math.min(100, (node.remaining / node.initialAmount) * 100));
+        this.progressFillEl.style.width = `${pct}%`;
+      }
+      return;
+    }
+
     const building = st.selectedBuilding;
     if (!building) return;
 
@@ -166,6 +199,60 @@ export class CommandPanel {
       const pct = Math.floor(building.trainProgress * 100);
       this.progressFillEl.style.width = `${Math.max(3, pct)}%`;
     }
+  }
+
+  private renderResourcePanel(root: HTMLElement, st: CommandPanelSyncState): void {
+    const node = st.selectedResource!;
+    root.replaceChildren();
+
+    const header = document.createElement('div');
+    header.className = 'cmd-header';
+
+    const titleWrap = document.createElement('div');
+    titleWrap.className = 'cmd-title-row';
+
+    const dot = document.createElement('span');
+    dot.className = `res-dot res-dot-${node.type}`;
+    titleWrap.appendChild(dot);
+
+    const title = document.createElement('span');
+    title.className = 'cmd-title';
+    title.textContent = t(`resource_${node.type}` as TranslationKey, this.locale);
+    titleWrap.appendChild(title);
+    header.appendChild(titleWrap);
+
+    const badge = document.createElement('span');
+    badge.className = 'cmd-hp';
+    badge.id = 'cmd-resource-amount';
+    badge.textContent = `${node.remaining}/${node.initialAmount}`;
+    this.resBadgeEl = badge;
+    header.appendChild(badge);
+
+    root.appendChild(header);
+
+    const status = document.createElement('div');
+    status.className = 'cmd-subtext';
+    status.textContent = t('panelResourceRemaining', this.locale, {
+      remaining: node.remaining,
+      total: node.initialAmount,
+    });
+    this.resRemainingEl = status;
+    root.appendChild(status);
+
+    const barWrap = document.createElement('div');
+    barWrap.className = 'cmd-progress-track';
+    const barFill = document.createElement('div');
+    barFill.className = `cmd-progress-fill cmd-progress-res-${node.type}`;
+    const pct = Math.max(0, Math.min(100, (node.remaining / node.initialAmount) * 100));
+    barFill.style.width = `${pct}%`;
+    this.progressFillEl = barFill;
+    barWrap.appendChild(barFill);
+    root.appendChild(barWrap);
+
+    const hint = document.createElement('div');
+    hint.className = 'cmd-rally-hint';
+    hint.textContent = `(${node.tx}, ${node.ty}) • ${t('panelResourceHint', this.locale)}`;
+    root.appendChild(hint);
   }
 
   private renderVillagerBuildMenu(root: HTMLElement, st: CommandPanelSyncState): void {

@@ -148,6 +148,9 @@ const mapScene = new MapScene(world, {
   onSelectedBuildingChange: (building) => {
     hud.setSelectedBuilding(building);
   },
+  onSelectedResourceChange: (resource) => {
+    hud.setSelectedResource(resource);
+  },
   onSelectionBoxChange: (box) => {
     hud.setSelectionBox(box);
   },

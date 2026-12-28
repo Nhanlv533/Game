@@ -5,6 +5,7 @@ import {
   type GameWorld,
   type NotificationCode,
   type PopulationInfo,
+  type ResourceNode,
   type TerrainType,
   type TilePos,
   type Unit,
@@ -45,6 +46,7 @@ export interface HoverTileInfo {
 export interface CommandPanelSyncState {
   readonly selectedUnits: readonly Unit[];
   readonly selectedBuilding: Building | null;
+  readonly selectedResource: ResourceNode | null;
   readonly placementBuildingType: BuildingType | null;
   readonly resources: Readonly<ResourcePool>;
   readonly playerAge: 1 | 2;
@@ -55,6 +57,7 @@ export interface MapSceneCallbacks {
   readonly onHoverTile?: (info: HoverTileInfo) => void;
   readonly onSelectionChange?: (selectedUnits: readonly Unit[]) => void;
   readonly onSelectedBuildingChange?: (building: Building | null) => void;
+  readonly onSelectedResourceChange?: (resource: ResourceNode | null) => void;
   readonly onSelectionBoxChange?: (box: SelectionBoxRect | null) => void;
   readonly onCameraChange?: (snapshot: CameraSnapshot) => void;
   readonly onResourcesChange?: (resources: Readonly<ResourcePool>) => void;
@@ -171,6 +174,7 @@ export class MapScene extends Phaser.Scene {
         isSpaceHeld: () => this.cameraController.isSpaceHeld(),
         getUnits: () => this.world.getUnits(),
         getBuildingAtTile: (tx, ty) => this.world.getBuildingAtTile(tx, ty),
+        getResourceAtTile: (tx, ty) => this.world.getResourceAtTile(tx, ty),
         onSelectionChange: (selectedIds) => {
           const selectedUnits = selectedIds
             .map((id) => this.world.getUnit(id))
@@ -184,6 +188,11 @@ export class MapScene extends Phaser.Scene {
         onSelectedBuildingChange: (buildingId) => {
           const building = buildingId !== null ? (this.world.getBuilding(buildingId) ?? null) : null;
           this.callbacks.onSelectedBuildingChange?.(building);
+          this.emitCommandPanelIfChanged(true);
+        },
+        onSelectedResourceChange: (resourceId) => {
+          const resource = resourceId !== null ? (this.world.getResource(resourceId) ?? null) : null;
+          this.callbacks.onSelectedResourceChange?.(resource);
           this.emitCommandPanelIfChanged(true);
         },
         onPlacementModeChange: () => {
@@ -237,6 +246,7 @@ export class MapScene extends Phaser.Scene {
     });
     this.callbacks.onSelectionChange?.([]);
     this.callbacks.onSelectedBuildingChange?.(null);
+    this.callbacks.onSelectedResourceChange?.(null);
     this.emitResourcesIfChanged();
     this.emitPopulationIfChanged();
     this.emitCommandPanelIfChanged(true);
@@ -269,6 +279,15 @@ export class MapScene extends Phaser.Scene {
         this.selectionController.selectBuilding(null);
       }
 
+      // Clear selected resource if it was depleted and removed
+      const selResourceId = this.selectionController.getSelectedResourceId();
+      if (selResourceId !== null) {
+        const resNode = this.world.getResource(selResourceId);
+        if (!resNode || resNode.remaining <= 0) {
+          this.selectionController.selectResource(null);
+        }
+      }
+
       const notifications = this.world.drainNotifications(0);
       for (const n of notifications) {
         this.callbacks.onNotification?.(n.code);
@@ -294,7 +313,8 @@ export class MapScene extends Phaser.Scene {
       this.world.getResources(),
       this.cameraController.getView(),
       this.selectionController.getSelectedBuildingId(),
-      placementPreview
+      placementPreview,
+      this.selectionController.getSelectedResourceId()
     );
 
     this.unitRenderer.render(
@@ -658,6 +678,9 @@ export class MapScene extends Phaser.Scene {
     const selBuildingId = this.selectionController.getSelectedBuildingId();
     const selectedBuilding =
       selBuildingId !== null ? (this.world.getBuilding(selBuildingId) ?? null) : null;
+    const selResourceId = this.selectionController.getSelectedResourceId();
+    const selectedResource =
+      selResourceId !== null ? (this.world.getResource(selResourceId) ?? null) : null;
     const placementBuildingType = this.selectionController.getPlacementBuildingType();
     const resources = this.world.getPlayerResources(0);
     const playerAge = this.world.getPlayerAge(0);
@@ -666,15 +689,22 @@ export class MapScene extends Phaser.Scene {
     const bKey = selectedBuilding
       ? `${selectedBuilding.id}:${selectedBuilding.isComplete ? 1 : 0}:${Math.round(selectedBuilding.hp)}:${Math.round(selectedBuilding.buildProgress * 100)}:${selectedBuilding.trainQueue.join(',')}:${Math.round(selectedBuilding.trainProgress * 100)}:${selectedBuilding.pausedByPopCap ? 1 : 0}:${selectedBuilding.farmFoodRemaining}`
       : 'none';
+    const resKey = selectedResource
+      ? `${selectedResource.id}:${selectedResource.remaining}`
+      : 'none';
     const uKey = `${selectedUnits.length}:${selectedUnits.some((u) => u.type === 'villager') ? 1 : 0}`;
     const rKey = `${resources.wood}|${resources.food}|${resources.gold}|${resources.stone}|${playerAge}|${population.used}/${population.cap}|${placementBuildingType ?? ''}`;
-    const fullKey = `${uKey}|${bKey}|${rKey}`;
+    const fullKey = `${uKey}|${bKey}|${resKey}|${rKey}`;
 
     if (force || fullKey !== this.lastCommandPanelSnapshot) {
       this.lastCommandPanelSnapshot = fullKey;
+      if (selectedResource) {
+        this.callbacks.onSelectedResourceChange?.(selectedResource);
+      }
       this.callbacks.onCommandPanelSync({
         selectedUnits,
         selectedBuilding,
+        selectedResource,
         placementBuildingType,
         resources,
         playerAge,
