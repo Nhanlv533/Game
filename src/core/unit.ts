@@ -19,8 +19,9 @@ export interface Unit {
   path: GridPos[];
   pathIndex: number;
   goal: GridPos | null;
-  stuckTicks: number;
-  lastDistToWaypoint: number;
+  noProgressTicks: number;
+  bestDistToWaypoint: number;
+  repathAttempts: number;
 }
 
 export function createUnit(
@@ -47,7 +48,8 @@ export function createUnit(
     path: [],
     pathIndex: 0,
     goal: null,
-    stuckTicks: 0,
-    lastDistToWaypoint: Infinity,
+    noProgressTicks: 0,
+    bestDistToWaypoint: Infinity,
+    repathAttempts: 0,
   };
 }

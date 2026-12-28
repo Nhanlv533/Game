@@ -26,8 +26,19 @@ export interface SelectionControllerCallbacks {
   readonly onSelectionChange: (selectedIds: readonly number[]) => void;
   readonly onSelectionBoxChange: (box: SelectionBoxRect | null) => void;
   readonly onSelectTile: (tile: TilePos | null) => void;
+  readonly onFocusWorldPos: (wx: number, wy: number) => void;
   readonly onIssueMove: (unitIds: readonly number[], target: GridPos, worldPos: WorldPos) => void;
   readonly onIssueStop: (unitIds: readonly number[]) => void;
+}
+
+function parseControlGroupDigit(code: string): number | null {
+  if (code.length === 6 && code.startsWith('Digit')) {
+    const num = Number(code.charAt(5));
+    if (num >= 1 && num <= 9) {
+      return num;
+    }
+  }
+  return null;
 }
 
 export class SelectionController {
@@ -38,6 +49,7 @@ export class SelectionController {
   private readonly callbacks: SelectionControllerCallbacks;
 
   private readonly selectedIds = new Set<number>();
+  private readonly controlGroups = new Map<number, number[]>();
 
   private leftDown = false;
   private startSx = 0;
@@ -68,6 +80,10 @@ export class SelectionController {
 
   getSelectedIds(): ReadonlySet<number> {
     return this.selectedIds;
+  }
+
+  getControlGroup(slot: number): readonly number[] {
+    return this.controlGroups.get(slot) ?? [];
   }
 
   clearSelection(): void {
@@ -178,6 +194,35 @@ export class SelectionController {
       return;
     }
 
+    // Prevent browser Save Page dialog on Ctrl+S / Cmd+S without triggering Stop
+    if ((event.ctrlKey || event.metaKey) && event.code === 'KeyS') {
+      event.preventDefault();
+      return;
+    }
+
+    // Control groups via physical key code Digit1..Digit9
+    const groupDigit = parseControlGroupDigit(event.code);
+    if (groupDigit !== null) {
+      if (event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        if (this.selectedIds.size > 0) {
+          this.controlGroups.set(groupDigit, Array.from(this.selectedIds));
+        }
+        return;
+      }
+
+      if (!event.ctrlKey && !event.metaKey && !event.altKey) {
+        this.recallControlGroup(groupDigit);
+        return;
+      }
+      return;
+    }
+
+    // Do not trigger plain game hotkeys when browser modifiers are held
+    if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+
     if (event.code === 'KeyS') {
       if (this.selectedIds.size > 0) {
         this.callbacks.onIssueStop(Array.from(this.selectedIds));
@@ -195,6 +240,54 @@ export class SelectionController {
     }
   };
 
+  private recallControlGroup(slot: number): void {
+    const savedIds = this.controlGroups.get(slot);
+    if (!savedIds || savedIds.length === 0) {
+      return;
+    }
+
+    const aliveMap = new Map<number, Unit>();
+    for (const unit of this.callbacks.getUnits()) {
+      if (unit.playerId === this.playerId) {
+        aliveMap.set(unit.id, unit);
+      }
+    }
+
+    const aliveUnits: Unit[] = [];
+    for (const id of savedIds) {
+      const unit = aliveMap.get(id);
+      if (unit) {
+        aliveUnits.push(unit);
+      }
+    }
+
+    this.controlGroups.set(
+      slot,
+      aliveUnits.map((u) => u.id)
+    );
+
+    if (aliveUnits.length === 0) {
+      return;
+    }
+
+    this.selectedIds.clear();
+    let sumX = 0;
+    let sumY = 0;
+    for (const unit of aliveUnits) {
+      this.selectedIds.add(unit.id);
+      sumX += unit.x;
+      sumY += unit.y;
+    }
+    this.emitSelection();
+
+    const centroidWorld = gridToWorld(
+      sumX / aliveUnits.length,
+      sumY / aliveUnits.length,
+      ISO_CONFIG
+    );
+    this.callbacks.onFocusWorldPos(centroidWorld.wx, centroidWorld.wy);
+  }
+
   private computeBoxRect(): SelectionBoxRect {
     const x = Math.min(this.startSx, this.currentSx);
     const y = Math.min(this.startSy, this.currentSy);
@@ -209,7 +302,6 @@ export class SelectionController {
   private getUnitScreenAnchor(unit: Unit, view: CameraView): { sx: number; sy: number } {
     const world = gridToWorld(unit.x, unit.y, ISO_CONFIG);
     const stats = UNIT_STATS[unit.type];
-    // Center pick anchor slightly above feet so clicking the body feels natural at all zooms
     const screen = worldToScreen(world.wx, world.wy - stats.visualHeight * 0.42, view);
     return screen;
   }
@@ -230,7 +322,10 @@ export class SelectionController {
         gridToWorld(unit.x, unit.y, ISO_CONFIG).wy,
         view
       );
-      const dist = Math.min(Math.hypot(sx - anchor.sx, sy - anchor.sy), Math.hypot(sx - feet.sx, sy - feet.sy));
+      const dist = Math.min(
+        Math.hypot(sx - anchor.sx, sy - anchor.sy),
+        Math.hypot(sx - feet.sx, sy - feet.sy)
+      );
       if (dist <= pickRadius && dist < bestScore) {
         bestScore = dist;
         bestUnit = unit;
@@ -251,7 +346,8 @@ export class SelectionController {
 
     const now = performance.now();
     const isDoubleClick =
-      this.lastClickUnitId === bestUnit.id && now - this.lastClickTimeMs <= SELECTION_CONFIG.doubleClickMs;
+      this.lastClickUnitId === bestUnit.id &&
+      now - this.lastClickTimeMs <= SELECTION_CONFIG.doubleClickMs;
     this.lastClickUnitId = bestUnit.id;
     this.lastClickTimeMs = now;
 
@@ -306,8 +402,10 @@ export class SelectionController {
       const feet = worldToScreen(world.wx, world.wy, view);
       const anchor = this.getUnitScreenAnchor(unit, view);
 
-      const feetInside = feet.sx >= box.x && feet.sx <= right && feet.sy >= box.y && feet.sy <= bottom;
-      const bodyInside = anchor.sx >= box.x && anchor.sx <= right && anchor.sy >= box.y && anchor.sy <= bottom;
+      const feetInside =
+        feet.sx >= box.x && feet.sx <= right && feet.sy >= box.y && feet.sy <= bottom;
+      const bodyInside =
+        anchor.sx >= box.x && anchor.sx <= right && anchor.sy >= box.y && anchor.sy <= bottom;
 
       if (feetInside || bodyInside) {
         this.selectedIds.add(unit.id);

@@ -134,6 +134,9 @@ export class MapScene extends Phaser.Scene {
           const terrain = tile ? gameMap.getTile(tile.tx, tile.ty) : null;
           this.callbacks.onSelectTile?.(tile, terrain);
         },
+        onFocusWorldPos: (wx, wy) => {
+          this.cameraController.centerOnWorld(wx, wy);
+        },
         onIssueMove: (unitIds, target, worldPos) => {
           this.world.enqueueCommand({
             type: 'move',

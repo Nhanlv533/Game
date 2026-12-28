@@ -5,7 +5,7 @@
 |---|---|---|
 | 0 | Hoàn thành | Đã dựng project, lint, test, build, kiểm thử trình duyệt & chụp ảnh |
 | 1 | Hoàn thành | Bản đồ isometric 64×64, camera kéo & zoom, bấm sáng đúng ô + sửa lỗi HUD "—" |
-| 2 | Hoàn thành | Chọn quân (bấm, khoanh vùng), chuột phải di chuyển, A* + tách va chạm 20 quân |
+| 2 | Hoàn thành | Chọn quân, A* + tách va chạm, nhóm quân Ctrl+1..9/1..9, nút toàn màn hình, chặn phím trình duyệt, sửa dừng đích bị chiếm (34 test) |
 | 3 | Tiếp theo | 4 tài nguyên, dân khai thác và mang về |
 | 4 | Chưa làm | Đặt móng, xây, sửa, trần dân số, hàng đợi sinh quân |
 | 5 | Chưa làm | Chiến đấu, đạn vật lý, khắc chế, tháp, thắng/thua |
@@ -22,17 +22,18 @@
 ### Giai đoạn 1 — Hoàn thành (2026-12-28)
 - **Đã xong:**
   - `GameMap` 64×64 đối xứng cân bằng theo seed (`src/core/map.ts`), module toán isometric (`src/render/iso.ts`), `MapScene`, `CameraController`, `MapHud`, 11 test mới (`map.test.ts`, `iso.test.ts`).
-  - Đã bật GitHub Pages tự động deploy qua `.github/workflows/deploy-pages.yml` (`https://nhanlv533.github.io/Game/`).
-  - Đã sửa lỗi nhỏ ô **Đang trỏ** hiển thị `"—"` lúc mới mở (chỉ hiện `"Ngoài bản đồ"` khi chuột nằm trong canvas ngoài rìa bản đồ).
+  - Bật GitHub Pages tự động deploy qua `.github/workflows/deploy-pages.yml` (`https://nhanlv533.github.io/Game/`).
+  - Sửa lỗi ô **Đang trỏ** hiển thị `"—"` lúc mới mở.
 - **Còn lỗi:** Không có.
 
-### Giai đoạn 2 — Hoàn thành (2026-12-28)
+### Giai đoạn 2 — Hoàn thành + Hoàn thiện trước GĐ 3 (2026-12-28)
 - **Đã xong:**
-  - Chỉ số 4 loại đơn vị chuẩn trong `src/data/units.ts`, cấu hình di chuyển/chọn quân trong `src/data/config.ts`, từ điển i18n song ngữ `vi`/`en`.
-  - Lõi thuần TS (`src/core/`): `unit.ts`, `pathfinding.ts` (A\* 8 hướng Octile, chặn cắt góc chéo, rơi về ô đi được gần nhất khi click vật cản, làm mượt đường đi bảo toàn khe 1 ô), `formation.ts` (chia slot đội hình BFS cùng miền liên thông, ưu tiên quân đầu đi vào slot sâu), `world.ts` (`GameWorld` chạy 20 tick/giây, `Command` `move`/`stop`, lực tách spatial hash 2×2 ô, trượt mép AABB vật cản, đứng yên tuyệt đối không rung sau khi tới đích).
-  - Render & Input: `UnitRenderer` (4 hình khối phân biệt Dân / Bộ binh / Cung thủ / Kỵ binh, sắp xếp chiều sâu theo `x + y`, vòng chọn, hiệu ứng chuột phải), `SelectionController` (click, `Shift+click`, double-click cùng loại, kéo khung khoanh vùng, chuột phải di chuyển, phím `S` dừng, `Escape` bỏ chọn), cập nhật `CameraController` chuyển pan bàn phím sang 4 phím Mũi tên.
-  - Unit & stress tests: `tests/core/pathfinding.test.ts` (6 test) và `tests/core/movement.test.ts` (5 test nặng gồm 20 quân đi vòng vật cản, **20 quân qua khe rộng 1 ô không kẹt**, **đứng yên 100 tick không rung/không đẩy nhau**, **ra lệnh liên tục khi đang đi**, lệnh `stop` và kiểm tra quyền sở hữu `playerId`).
-  - Tự kiểm tra: `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (7 file, 32/32 test pass), `npm run build` (pass).
-  - Tự kiểm thử trình duyệt (`npm run dev`): 0 lỗi console/JS; xác nhận ô **Đang trỏ** = `"—"` lúc mới mở, kéo khung chọn đủ **20 quân**, chuột phải đi vòng rừng/đá, đổi lệnh liên tục giữa chừng, phím `S` dừng ngay lập tức, đứng gọn không chồng lên nhau.
-- **Còn lỗi:** Không có. *(Lưu ý minh bạch: double-click chọn cùng loại và `Shift+click` chưa tự bấm riêng trên trình duyệt — mới kiểm tra click/kéo khung/chuột phải/phím `S`; hiệu ứng vòng tròn chuột phải kéo dài 420ms nên không hiện trong khung hình chụp trễ sau click.)*
-- **Việc tiếp theo:** Giai đoạn 3 — 4 loại tài nguyên (Gỗ, Thực từ bụi quả, Vàng, Đá), Kho/Nhà chính nhận tài nguyên, dân tự lặp khai thác & mang về, hết mỏ tự tìm mỏ cùng loại gần đó.
+  - Chỉ số 4 loại đơn vị (`src/data/units.ts`), A\* 8 hướng chặn cắt góc (`src/core/pathfinding.ts`), chia slot đội hình BFS né ô đã bị đồng đội `idle` chiếm (`src/core/formation.ts`), mô phỏng fixed-tick 20/giây với spatial hash separation (`src/core/world.ts`).
+  - **Sửa lỗi quân đi hoài khi đích bị đồng đội chiếm (kể cả cách đích ~2+ ô):** dùng tiến bộ đơn điệu `bestDistToWaypoint`, ưu tiên slot trống quanh đám đông, giới hạn số lần repath và tự dừng gọn về `idle` mà vẫn giữ thông suốt khe 1 ô.
+  - **Nhóm quân & Toàn màn hình:** `Ctrl+1..9` (`event.code` + `preventDefault`) lưu nhóm, bấm `1..9` một lần chọn lại và nhảy camera tới tâm nhóm; thêm nút Toàn màn hình kèm `navigator.keyboard.lock()` / `unlock()`.
+  - **Chặn xung đột phím tắt trình duyệt:** `Ctrl+-` / `Ctrl++` không zoom game; `Ctrl+S` gọi `preventDefault()` không mở hộp lưu trang và không dừng quân; mọi phím game bỏ qua khi giữ `Ctrl`/`Meta`/`Alt`.
+  - Cố định chiều rộng ô HUD để thanh trên cùng giữ gọn 1 hàng không bị nhảy khi di chuột trên màn hình 1280px.
+  - Tự kiểm tra: `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (7 file, **34/34 test pass** — gồm test hồi quy đích bị cụm đồng đội chiếm >2 ô và **test stress 200 lệnh di chuyển ngẫu nhiên** toàn bộ 20 quân đều về `idle`), `npm run build` (pass).
+  - Tự kiểm thử trình duyệt (`npm run dev`): 0 lỗi console/JS; đã thử `Ctrl+1` lưu nhóm, `Escape` bỏ chọn, kéo camera đi xa rồi bấm `1` nhảy camera về đúng 20 quân; xác nhận `Ctrl+-` / `Ctrl++` giữ nguyên `100%`, `+` thường tăng `115%`, `Ctrl+S` không mở hộp lưu trang; nút Toàn màn hình hoạt động không lỗi.
+- **Còn lỗi:** Không có. *(Ghi chú minh bạch: `navigator.keyboard.lock()` phụ thuộc hỗ trợ từng trình duyệt và chỉ có hiệu lực khi thực sự vào fullscreen bằng thao tác người dùng trên trình duyệt máy thật — trong headless browser không đo được OS-level key lock.)*
+- **Việc tiếp theo:** Giai đoạn 3 — 4 tài nguyên (Gỗ, Thực, Vàng, Đá), dân khai thác và mang về Nhà chính/Kho, tự lặp lại và tự tìm mỏ gần đó khi hết mỏ.

@@ -17,18 +17,16 @@ function clampFloat(value: number, min: number, max: number): number {
 /**
  * Computes distinct, BFS-reachable passable destination slots around a move target.
  *
- * Each unit in a group receives a unique passable tile center (>= 1.0 tile apart),
- * guaranteeing:
- *  - Every slot lies on the same connected side of walls/water/cliffs as the anchor.
- *  - Zero overlapping destination points (max unit diameter is 0.64 < 1.0 tile).
- *  - When sorted farthest-first from the approaching squad centroid, front units
- *    walk to the back of the formation so trailing units never jam at chokepoint exits.
+ * When `occupiedTileIndices` is supplied (tiles occupied by idle non-commanded allies),
+ * unoccupied passable tiles are strongly preferred so units park neatly around an
+ * existing crowd instead of walking indefinitely into occupied tiles.
  */
 export function computeFormationTargets(
   map: GameMap,
   target: GridPos,
   count: number,
-  approachFrom?: GridPos
+  approachFrom?: GridPos,
+  occupiedTileIndices?: ReadonlySet<number>
 ): GridPos[] {
   if (count <= 0) {
     return [];
@@ -45,7 +43,11 @@ export function computeFormationTargets(
     return [];
   }
 
-  if (count === 1) {
+  const width = map.width;
+  const anchorIdx = anchorTile.ty * width + anchorTile.tx;
+  const anchorOccupied = occupiedTileIndices?.has(anchorIdx) ?? false;
+
+  if (count === 1 && !anchorOccupied) {
     const isOrigPassable = map.isPassable(
       Math.floor(clampedTarget.x),
       Math.floor(clampedTarget.y)
@@ -58,26 +60,39 @@ export function computeFormationTargets(
   }
 
   // BFS outward from anchorTile to collect reachable passable tiles in expanding rings
-  const width = map.width;
   const total = width * map.height;
   const visited = new Uint8Array(total);
   const queue = new Int32Array(total);
   let head = 0;
   let tail = 0;
 
-  const anchorIdx = anchorTile.ty * width + anchorTile.tx;
   visited[anchorIdx] = 1;
   queue[tail++] = anchorIdx;
 
-  // Collect slightly more tiles than needed so we can pick the tightest Euclidean cluster
-  const collectLimit = Math.min(total, Math.max(count * 3, count + 24));
-  const candidates: GridPos[] = [];
+  const occupiedCount = occupiedTileIndices?.size ?? 0;
+  const collectFreeTarget = count + 24;
+  const maxVisit = Math.min(total, Math.max((count + occupiedCount) * 3, count + 64));
 
-  while (head < tail && candidates.length < collectLimit) {
+  const freeCandidates: GridPos[] = [];
+  const occupiedCandidates: GridPos[] = [];
+  let visitedCount = 0;
+
+  while (
+    head < tail &&
+    visitedCount < maxVisit &&
+    freeCandidates.length < collectFreeTarget
+  ) {
     const idx = queue[head++]!;
+    visitedCount += 1;
     const tx = idx % width;
     const ty = Math.floor(idx / width);
-    candidates.push({ x: tx + 0.5, y: ty + 0.5 });
+    const pos = { x: tx + 0.5, y: ty + 0.5 };
+
+    if (occupiedTileIndices?.has(idx)) {
+      occupiedCandidates.push(pos);
+    } else {
+      freeCandidates.push(pos);
+    }
 
     for (const [dx, dy] of CARDINAL_DIRS) {
       const nx = tx + dx;
@@ -94,20 +109,22 @@ export function computeFormationTargets(
     }
   }
 
-  // Pick the `count` closest reachable tiles to the clicked point
-  candidates.sort((a, b) => {
-    const da = (a.x - clampedTarget.x) ** 2 + (a.y - clampedTarget.y) ** 2;
-    const db = (b.x - clampedTarget.x) ** 2 + (b.y - clampedTarget.y) ** 2;
-    if (da !== db) return da - db;
-    if (a.y !== b.y) return a.y - b.y;
-    return a.x - b.x;
-  });
+  const sortByTargetDist = (list: GridPos[]): void => {
+    list.sort((a, b) => {
+      const da = (a.x - clampedTarget.x) ** 2 + (a.y - clampedTarget.y) ** 2;
+      const db = (b.x - clampedTarget.x) ** 2 + (b.y - clampedTarget.y) ** 2;
+      if (da !== db) return da - db;
+      if (a.y !== b.y) return a.y - b.y;
+      return a.x - b.x;
+    });
+  };
 
-  const chosen = candidates.slice(0, count);
+  sortByTargetDist(freeCandidates);
+  sortByTargetDist(occupiedCandidates);
 
-  // If squad approach centroid is provided, order slots farthest-first from approach
-  // so leading units clear the entry side for trailing units (critical for 1-tile gaps).
-  if (approachFrom) {
+  const chosen = [...freeCandidates, ...occupiedCandidates].slice(0, count);
+
+  if (approachFrom && chosen.length > 1) {
     chosen.sort((a, b) => {
       const da = (a.x - approachFrom.x) ** 2 + (a.y - approachFrom.y) ** 2;
       const db = (b.x - approachFrom.x) ** 2 + (b.y - approachFrom.y) ** 2;

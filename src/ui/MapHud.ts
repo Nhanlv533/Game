@@ -5,6 +5,7 @@ import type { SelectionBoxRect } from '../input';
 export interface MapHudCallbacks {
   readonly onToggleLocale: () => void;
   readonly onToggleEdgeScroll: () => void;
+  readonly onToggleFullscreen: () => void;
   readonly onResetCamera: () => void;
   readonly onZoomIn: () => void;
   readonly onZoomOut: () => void;
@@ -20,6 +21,7 @@ export class MapHud {
   private hasHoverPointer = false;
   private zoom = 1;
   private edgeScrollEnabled = false;
+  private fullscreenActive = false;
 
   private readonly titleEl: HTMLElement | null;
   private readonly badgeEl: HTMLElement | null;
@@ -35,6 +37,7 @@ export class MapHud {
   private readonly selectionBoxEl: HTMLElement | null;
   private readonly localeButton: HTMLButtonElement | null;
   private readonly edgeScrollButton: HTMLButtonElement | null;
+  private readonly fullscreenButton: HTMLButtonElement | null;
   private readonly resetCameraButton: HTMLButtonElement | null;
   private readonly zoomInButton: HTMLButtonElement | null;
   private readonly zoomOutButton: HTMLButtonElement | null;
@@ -55,12 +58,14 @@ export class MapHud {
 
     this.localeButton = document.getElementById('locale-toggle') as HTMLButtonElement | null;
     this.edgeScrollButton = document.getElementById('edge-scroll-toggle') as HTMLButtonElement | null;
+    this.fullscreenButton = document.getElementById('fullscreen-btn') as HTMLButtonElement | null;
     this.resetCameraButton = document.getElementById('reset-camera-btn') as HTMLButtonElement | null;
     this.zoomInButton = document.getElementById('zoom-in-btn') as HTMLButtonElement | null;
     this.zoomOutButton = document.getElementById('zoom-out-btn') as HTMLButtonElement | null;
 
     this.localeButton?.addEventListener('click', callbacks.onToggleLocale);
     this.edgeScrollButton?.addEventListener('click', callbacks.onToggleEdgeScroll);
+    this.fullscreenButton?.addEventListener('click', callbacks.onToggleFullscreen);
     this.resetCameraButton?.addEventListener('click', callbacks.onResetCamera);
     this.zoomInButton?.addEventListener('click', callbacks.onZoomIn);
     this.zoomOutButton?.addEventListener('click', callbacks.onZoomOut);
@@ -116,6 +121,11 @@ export class MapHud {
     this.renderCamera();
   }
 
+  setFullscreen(active: boolean): void {
+    this.fullscreenActive = active;
+    this.renderFullscreen();
+  }
+
   private render(): void {
     if (this.titleEl) this.titleEl.textContent = t('gameTitle', this.locale);
     if (this.badgeEl) this.badgeEl.textContent = t('stageBadge', this.locale);
@@ -131,6 +141,7 @@ export class MapHud {
     this.renderSelection();
     this.renderHover();
     this.renderCamera();
+    this.renderFullscreen();
   }
 
   private renderSelectedUnits(): void {
@@ -188,5 +199,14 @@ export class MapHud {
       );
       this.edgeScrollButton.dataset.active = String(this.edgeScrollEnabled);
     }
+  }
+
+  private renderFullscreen(): void {
+    if (!this.fullscreenButton) return;
+    this.fullscreenButton.textContent = t(
+      this.fullscreenActive ? 'fullscreenExit' : 'fullscreenEnter',
+      this.locale
+    );
+    this.fullscreenButton.dataset.active = String(this.fullscreenActive);
   }
 }

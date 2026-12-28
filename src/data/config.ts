@@ -54,14 +54,18 @@ export const MOVEMENT_CONFIG = {
   waypointArrivalDist: 0.36,
   /** Distance to final goal to stop cleanly in idle state (tiles). */
   finalArrivalDist: 0.12,
-  /** Distance within which a unit blocked by an idle ally at its goal may settle cleanly. */
-  crowdSettleRadius: 1.35,
-  /** Ticks with minimal progress near goal before settling to avoid endless jostling. */
-  crowdSettleTicks: 14,
-  /** Ticks with minimal progress far from goal before attempting a fresh A* repath. */
+  /** Distance within which a unit blocked by an idle ally settles immediately without repathing. */
+  crowdSettleRadius: 1.5,
+  /** Monotonic improvement toward current waypoint required to reset no-progress counter (tiles). */
+  netProgressEpsilon: 0.04,
+  /** Ticks with zero monotonic progress while touching an idle/stalled ally before re-slotting or settling. */
+  idleBlockSettleTicks: 20,
+  /** Ticks with zero monotonic progress away from goal before attempting a repath. */
   stuckRepathTicks: 32,
-  /** Minimum distance progress per tick considered "making progress" (tiles). */
-  progressEpsilon: 0.008,
+  /** Maximum repath/re-slot attempts without advancing a waypoint before settling to idle. */
+  maxRepathAttempts: 2,
+  /** Max ticks to wait patiently behind an actively advancing ally (e.g. 1-tile chokepoint queue). */
+  chokepointQueueGraceTicks: 180,
   /** Small boundary inset so unit circles never touch map edge coordinates 0 or 64. */
   mapEdgePadding: 0.35,
 } as const;

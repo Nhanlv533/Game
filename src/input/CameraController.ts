@@ -107,6 +107,17 @@ export class CameraController {
     this.emitHoverFromCurrentPointer();
   }
 
+  centerOnWorld(wx: number, wy: number): void {
+    const clamped = clampCameraCenter(wx, wy, this.bounds);
+    this.view = {
+      ...this.view,
+      centerX: clamped.centerX,
+      centerY: clamped.centerY,
+    };
+    this.emitCameraChange();
+    this.emitHoverFromCurrentPointer();
+  }
+
   zoomAtViewportCenter(direction: 1 | -1): void {
     const factor =
       direction > 0 ? CAMERA_CONFIG.zoomStepFactor : 1 / CAMERA_CONFIG.zoomStepFactor;
@@ -299,6 +310,11 @@ export class CameraController {
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
+      return;
+    }
+
+    // Never trigger game camera pan/zoom when browser modifier shortcuts (Ctrl/Meta/Alt) are held
+    if (event.ctrlKey || event.metaKey || event.altKey) {
       return;
     }
 

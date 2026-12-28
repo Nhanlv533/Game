@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { GameMap, type TerrainType } from '../../src/core/map';
+import { GameMap, generateMap, type TerrainType } from '../../src/core/map';
+import { SeededRng } from '../../src/core/rng';
 import { GameWorld } from '../../src/core/world';
 import type { UnitType } from '../../src/data/units';
 
@@ -297,5 +298,144 @@ describe('GameWorld unit movement, chokepoints, separation, and settling', () =>
     }
     expect(ownUnit.x).toBe(posAtStop.x);
     expect(ownUnit.y).toBe(posAtStop.y);
+  });
+
+  it('settles cleanly to idle when destination is occupied by a thick cluster of idle allies (~2+ tiles deep)', () => {
+    const map = buildMap(24, 24, (set) => {
+      // Narrow 3-tile-wide pocket so idle allies block approach ~2+ tiles away from the back corner
+      for (let y = 7; y <= 13; y += 1) {
+        set(14, y, 'cliff');
+      }
+      for (let x = 9; x <= 14; x += 1) {
+        set(x, 7, 'cliff');
+        set(x, 13, 'cliff');
+      }
+    });
+
+    const world = new GameWorld(map, 600);
+    // Pack 15 idle allies filling the pocket from x=11..13, y=8..12
+    for (let y = 8; y <= 12; y += 1) {
+      for (let x = 11; x <= 13; x += 1) {
+        world.spawnUnit(0, 'infantry', x + 0.5, y + 0.5);
+      }
+    }
+
+    // Send 5 incoming units directly to the occupied deepest point (13.5, 10.5)
+    // They get blocked at x~9-10 (more than 2.5 tiles away from 13.5, outside crowdSettleRadius!)
+    const incomingIds: number[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const u = world.spawnUnit(0, 'cavalry', 5.5, 8.5 + i);
+      incomingIds.push(u.id);
+    }
+
+    // Command each unit individually to the exact occupied point so they cannot just skip via group formation
+    for (const id of incomingIds) {
+      world.enqueueCommand({
+        type: 'move',
+        playerId: 0,
+        unitIds: [id],
+        target: { x: 13.5, y: 10.5 },
+      });
+    }
+
+    for (let tick = 0; tick < 600; tick += 1) {
+      world.step(DT_SEC);
+    }
+
+    for (const u of world.getUnits()) {
+      expect(u.state).toBe('idle');
+      expect(u.vx).toBe(0);
+      expect(u.vy).toBe(0);
+    }
+
+    // Confirm zero jitter for another 60 ticks
+    const snap = world.getUnits().map((u) => ({ id: u.id, x: u.x, y: u.y }));
+    for (let tick = 0; tick < 60; tick += 1) {
+      world.step(DT_SEC);
+    }
+    for (const before of snap) {
+      const after = world.getUnit(before.id)!;
+      expect(after.state).toBe('idle');
+      expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeLessThan(1e-6);
+    }
+
+    assertNoOverlapAndValidTerrain(world);
+  });
+
+  it('returns all 20 units to idle cleanly across 200 random move commands on a 64x64 map', () => {
+    const map = generateMap(20260101);
+    const world = new GameWorld(map, 20260101);
+    const units = world.spawnStage2SandboxArmy();
+    const allIds = units.map((u) => u.id);
+    const rng = new SeededRng(7777);
+
+    // Issue 200 random move commands (single units, random subsets, full squad, occupied-ally targets, obstacles)
+    for (let cmdIdx = 0; cmdIdx < 200; cmdIdx += 1) {
+      const mode = rng.nextInt(0, 3);
+      let chosenIds: number[];
+
+      if (mode === 0) {
+        // Single unit
+        chosenIds = [allIds[rng.nextInt(0, allIds.length)]!];
+      } else if (mode === 1) {
+        // Random subset of 2..10 units
+        const subsetSize = rng.nextInt(2, 11);
+        chosenIds = [];
+        for (let k = 0; k < subsetSize; k += 1) {
+          chosenIds.push(allIds[rng.nextInt(0, allIds.length)]!);
+        }
+      } else {
+        // Entire 20-unit army
+        chosenIds = allIds;
+      }
+
+      // 35% of commands intentionally target an existing unit's current tile to stress occupied-goal settling
+      let target: { x: number; y: number };
+      if (rng.next() < 0.35) {
+        const anchorUnit = units[rng.nextInt(0, units.length)]!;
+        target = { x: anchorUnit.x, y: anchorUnit.y };
+      } else {
+        target = {
+          x: rng.nextFloat(3, 34),
+          y: rng.nextFloat(30, 61),
+        };
+      }
+
+      world.enqueueCommand({
+        type: 'move',
+        playerId: 0,
+        unitIds: chosenIds,
+        target,
+      });
+
+      const ticksBetween = rng.nextInt(6, 22);
+      for (let t = 0; t < ticksBetween; t += 1) {
+        world.step(DT_SEC);
+      }
+    }
+
+    // Allow remaining moving units to finish walking around obstacles and settle
+    for (let tick = 0; tick < 1200; tick += 1) {
+      world.step(DT_SEC);
+    }
+
+    for (const u of world.getUnits()) {
+      expect(u.state).toBe('idle');
+      expect(u.vx).toBe(0);
+      expect(u.vy).toBe(0);
+    }
+
+    // Verify complete stillness for 60 extra ticks (3 seconds)
+    const snap = world.getUnits().map((u) => ({ id: u.id, x: u.x, y: u.y }));
+    for (let tick = 0; tick < 60; tick += 1) {
+      world.step(DT_SEC);
+    }
+    for (const before of snap) {
+      const after = world.getUnit(before.id)!;
+      expect(after.state).toBe('idle');
+      expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeLessThan(1e-6);
+    }
+
+    assertNoOverlapAndValidTerrain(world);
   });
 });

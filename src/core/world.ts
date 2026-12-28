@@ -120,6 +120,22 @@ export class GameWorld {
     return owned;
   }
 
+  private collectOccupiedIdleTiles(excludeIds: ReadonlySet<number>): Set<number> {
+    const occupied = new Set<number>();
+    const width = this.map.width;
+    for (const u of this.units) {
+      if (excludeIds.has(u.id) || u.state !== 'idle') {
+        continue;
+      }
+      const tx = Math.floor(u.x);
+      const ty = Math.floor(u.y);
+      if (this.map.inBounds(tx, ty)) {
+        occupied.add(ty * width + tx);
+      }
+    }
+    return occupied;
+  }
+
   private handleMoveCommand(
     playerId: PlayerId,
     unitIds: readonly number[],
@@ -134,7 +150,9 @@ export class GameWorld {
       return;
     }
 
-    // Compute squad centroid to order formation slots farthest-first from approach direction
+    const commandedIds = new Set(owned.map((u) => u.id));
+    const occupiedIdleTiles = this.collectOccupiedIdleTiles(commandedIds);
+
     let sumX = 0;
     let sumY = 0;
     for (const u of owned) {
@@ -143,7 +161,13 @@ export class GameWorld {
     }
     const centroid: GridPos = { x: sumX / owned.length, y: sumY / owned.length };
 
-    const slots = computeFormationTargets(this.map, target, owned.length, centroid);
+    const slots = computeFormationTargets(
+      this.map,
+      target,
+      owned.length,
+      centroid,
+      occupiedIdleTiles
+    );
     if (slots.length === 0) {
       return;
     }
@@ -159,7 +183,7 @@ export class GameWorld {
     for (let i = 0; i < sortedUnits.length; i += 1) {
       const unit = sortedUnits[i]!;
       const slot = slots[Math.min(i, slots.length - 1)]!;
-      this.assignUnitPath(unit, slot);
+      this.assignUnitPath(unit, slot, true);
     }
   }
 
@@ -170,7 +194,7 @@ export class GameWorld {
     }
   }
 
-  private assignUnitPath(unit: Unit, slot: GridPos): void {
+  private assignUnitPath(unit: Unit, slot: GridPos, resetRepathCounter: boolean): void {
     const distToSlot = Math.hypot(slot.x - unit.x, slot.y - unit.y);
     if (distToSlot <= MOVEMENT_CONFIG.finalArrivalDist) {
       this.stopUnit(unit);
@@ -187,9 +211,12 @@ export class GameWorld {
     unit.pathIndex = 0;
     unit.goal = path[path.length - 1]!;
     unit.state = 'moving';
-    unit.stuckTicks = 0;
+    unit.noProgressTicks = 0;
+    if (resetRepathCounter) {
+      unit.repathAttempts = 0;
+    }
     const firstWp = path[0]!;
-    unit.lastDistToWaypoint = Math.hypot(firstWp.x - unit.x, firstWp.y - unit.y);
+    unit.bestDistToWaypoint = Math.hypot(firstWp.x - unit.x, firstWp.y - unit.y);
   }
 
   private stopUnit(unit: Unit): void {
@@ -199,8 +226,9 @@ export class GameWorld {
     unit.path = [];
     unit.pathIndex = 0;
     unit.goal = null;
-    unit.stuckTicks = 0;
-    unit.lastDistToWaypoint = Infinity;
+    unit.noProgressTicks = 0;
+    unit.bestDistToWaypoint = Infinity;
+    unit.repathAttempts = 0;
   }
 
   private updateUnits(dtSec: number): void {
@@ -227,9 +255,10 @@ export class GameWorld {
         const distWp = Math.hypot(wp.x - unit.x, wp.y - unit.y);
         if (distWp <= MOVEMENT_CONFIG.waypointArrivalDist) {
           unit.pathIndex += 1;
-          unit.stuckTicks = 0;
+          unit.noProgressTicks = 0;
+          unit.repathAttempts = 0;
           const next = unit.path[unit.pathIndex]!;
-          unit.lastDistToWaypoint = Math.hypot(next.x - unit.x, next.y - unit.y);
+          unit.bestDistToWaypoint = Math.hypot(next.x - unit.x, next.y - unit.y);
           continue;
         }
         const nextWp = unit.path[unit.pathIndex + 1]!;
@@ -240,8 +269,9 @@ export class GameWorld {
           hasClearLineOfSight(this.map, { x: unit.x, y: unit.y }, nextWp, unit.radius + 0.12)
         ) {
           unit.pathIndex += 1;
-          unit.stuckTicks = 0;
-          unit.lastDistToWaypoint = distNext;
+          unit.noProgressTicks = 0;
+          unit.repathAttempts = 0;
+          unit.bestDistToWaypoint = distNext;
           continue;
         }
         break;
@@ -275,8 +305,8 @@ export class GameWorld {
     // 2. Spatial-hash circle separation (prevents overlap without causing idle jitter)
     const sepX = new Float64Array(count);
     const sepY = new Float64Array(count);
-    const touchingIdleAlly = new Uint8Array(count);
-    const behindMovingAlly = new Uint8Array(count);
+    const blockedByIdleOrStalled = new Uint8Array(count);
+    const behindAdvancingAlly = new Uint8Array(count);
 
     const cellSize = MOVEMENT_CONFIG.spatialCellSize;
     const grid = new Map<number, number[]>();
@@ -298,6 +328,7 @@ export class GameWorld {
     const maxPush = MOVEMENT_CONFIG.maxSeparationStep;
     const stiffness = MOVEMENT_CONFIG.separationStiffness;
     const movingPad = MOVEMENT_CONFIG.movingSeparationPadding;
+    const stalledThreshold = Math.floor(MOVEMENT_CONFIG.idleBlockSettleTicks * 0.75);
 
     for (let i = 0; i < count; i += 1) {
       const a = this.units[i]!;
@@ -348,7 +379,10 @@ export class GameWorld {
             let weightB = 0.5;
 
             if (a.state === 'moving' && b.state === 'idle') {
-              touchingIdleAlly[i] = 1;
+              const aFwd = stepDx[i]! * nx + stepDy[i]! * ny;
+              if (aFwd > 0) {
+                blockedByIdleOrStalled[i] = 1;
+              }
               if (dist < touchDist - 1e-4) {
                 weightA = 0.85;
                 weightB = 0.15;
@@ -357,7 +391,10 @@ export class GameWorld {
                 weightB = 0.0;
               }
             } else if (a.state === 'idle' && b.state === 'moving') {
-              touchingIdleAlly[j] = 1;
+              const bFwd = stepDx[j]! * -nx + stepDy[j]! * -ny;
+              if (bFwd > 0) {
+                blockedByIdleOrStalled[j] = 1;
+              }
               if (dist < touchDist - 1e-4) {
                 weightA = 0.15;
                 weightB = 0.85;
@@ -366,11 +403,22 @@ export class GameWorld {
                 weightB = 1.0;
               }
             } else if (a.state === 'moving' && b.state === 'moving') {
-              // Track whether either unit is queuing directly behind another moving unit
               const aFwd = stepDx[i]! * nx + stepDy[i]! * ny;
               const bFwd = stepDx[j]! * -nx + stepDy[j]! * -ny;
-              if (aFwd > 0) behindMovingAlly[i] = 1;
-              if (bFwd > 0) behindMovingAlly[j] = 1;
+              if (aFwd > 0) {
+                if (b.noProgressTicks < stalledThreshold) {
+                  behindAdvancingAlly[i] = 1;
+                } else {
+                  blockedByIdleOrStalled[i] = 1;
+                }
+              }
+              if (bFwd > 0) {
+                if (a.noProgressTicks < stalledThreshold) {
+                  behindAdvancingAlly[j] = 1;
+                } else {
+                  blockedByIdleOrStalled[j] = 1;
+                }
+              }
             }
 
             sepX[i] = sepX[i]! - nx * push * weightA;
@@ -393,7 +441,7 @@ export class GameWorld {
       }
     }
 
-    // 3. Apply motion, resolve obstacle AABB collisions, and update stuck/settle state
+    // 3. Apply motion, resolve obstacle AABB collisions, and update monotonic stuck/settle state
     const pad = MOVEMENT_CONFIG.mapEdgePadding;
     const maxX = this.map.width - pad;
     const maxY = this.map.height - pad;
@@ -404,7 +452,6 @@ export class GameWorld {
       const totalDy = stepDy[i]! + sepY[i]!;
 
       if (totalDx !== 0 || totalDy !== 0) {
-        // Cap separation so moving units never get blasted backwards out of corridors
         let clampedDx = totalDx;
         let clampedDy = totalDy;
         if (unit.state === 'moving') {
@@ -434,32 +481,63 @@ export class GameWorld {
         continue;
       }
 
-      if (unit.lastDistToWaypoint - newDistWp >= MOVEMENT_CONFIG.progressEpsilon) {
-        unit.stuckTicks = 0;
-        unit.lastDistToWaypoint = newDistWp;
+      // Monotonic progress tracking prevents back-and-forth bouncing from resetting noProgressTicks
+      if (unit.bestDistToWaypoint - newDistWp >= MOVEMENT_CONFIG.netProgressEpsilon) {
+        unit.bestDistToWaypoint = newDistWp;
+        unit.noProgressTicks = 0;
       } else {
-        unit.stuckTicks += 1;
-        if (newDistWp < unit.lastDistToWaypoint) {
-          unit.lastDistToWaypoint = newDistWp;
-        }
+        unit.noProgressTicks += 1;
       }
 
-      // Cleanly settle if near goal and blocked by already-idle teammates
+      // Blocked by an idle or stalled crowd (works even when 2+ tiles away from goal)
       if (
-        distGoal <= MOVEMENT_CONFIG.crowdSettleRadius &&
-        unit.stuckTicks >= MOVEMENT_CONFIG.crowdSettleTicks &&
-        touchingIdleAlly[i] === 1
+        blockedByIdleOrStalled[i] === 1 &&
+        behindAdvancingAlly[i] === 0 &&
+        unit.noProgressTicks >= MOVEMENT_CONFIG.idleBlockSettleTicks
       ) {
-        this.stopUnit(unit);
+        if (
+          distGoal > MOVEMENT_CONFIG.crowdSettleRadius &&
+          unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts
+        ) {
+          // Try re-slotting once to a nearby unoccupied tile around goal
+          const occupied = this.collectOccupiedIdleTiles(new Set([unit.id]));
+          const altSlots = computeFormationTargets(
+            this.map,
+            unit.goal,
+            1,
+            { x: unit.x, y: unit.y },
+            occupied
+          );
+          const altGoal = altSlots[0];
+          unit.repathAttempts += 1;
+          if (
+            altGoal &&
+            Math.hypot(altGoal.x - unit.goal.x, altGoal.y - unit.goal.y) > 0.4
+          ) {
+            this.assignUnitPath(unit, altGoal, false);
+          } else {
+            this.stopUnit(unit);
+          }
+        } else {
+          this.stopUnit(unit);
+        }
         continue;
       }
 
-      // Self-heal if stuck away from goal (while letting units wait smoothly in chokepoint queues)
-      if (unit.stuckTicks >= MOVEMENT_CONFIG.stuckRepathTicks) {
-        if (behindMovingAlly[i] === 1) {
-          unit.stuckTicks = Math.floor(MOVEMENT_CONFIG.stuckRepathTicks * 0.5);
+      // General stuck handling (with patient queuing behind advancing allies in 1-tile gaps)
+      if (unit.noProgressTicks >= MOVEMENT_CONFIG.stuckRepathTicks) {
+        if (
+          behindAdvancingAlly[i] === 1 &&
+          unit.noProgressTicks < MOVEMENT_CONFIG.chokepointQueueGraceTicks
+        ) {
+          continue;
+        }
+
+        if (unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+          unit.repathAttempts += 1;
+          this.assignUnitPath(unit, unit.goal, false);
         } else {
-          this.assignUnitPath(unit, unit.goal);
+          this.stopUnit(unit);
         }
       }
     }
@@ -501,7 +579,6 @@ export class GameWorld {
             unit.x += (dx / dist) * push;
             unit.y += (dy / dist) * push;
           } else {
-            // Center fell directly inside impassable tile; eject toward nearest tile edge
             const leftDist = unit.x - tx;
             const rightDist = tx + 1 - unit.x;
             const topDist = unit.y - ty;
