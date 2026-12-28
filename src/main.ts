@@ -29,8 +29,8 @@ const hud = new MapHud({
 });
 
 const mapScene = new MapScene(gameMap, {
-  onHoverTile: (tile, terrain) => {
-    hud.setHoveredTile(tile, terrain);
+  onHoverTile: (tile, terrain, pointerInsideCanvas) => {
+    hud.setHoveredTile(tile, terrain, pointerInsideCanvas);
   },
   onSelectTile: (tile, terrain) => {
     hud.setSelectedTile(tile, terrain);

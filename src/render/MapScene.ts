@@ -11,7 +11,11 @@ import {
 } from './iso';
 
 export interface MapSceneCallbacks {
-  readonly onHoverTile?: (tile: TilePos | null, terrain: TerrainType | null) => void;
+  readonly onHoverTile?: (
+    tile: TilePos | null,
+    terrain: TerrainType | null,
+    pointerInsideCanvas: boolean
+  ) => void;
   readonly onSelectTile?: (tile: TilePos | null, terrain: TerrainType | null) => void;
   readonly onCameraChange?: (snapshot: CameraSnapshot) => void;
 }
@@ -27,6 +31,7 @@ export class MapScene extends Phaser.Scene {
   private cameraController!: CameraController;
   private overlayGraphics!: Phaser.GameObjects.Graphics;
   private hoveredTile: TilePos | null = null;
+  private hoveredPointerInside = false;
   private selectedTile: TilePos | null = null;
   private overlayDirty = true;
 
@@ -74,12 +79,16 @@ export class MapScene extends Phaser.Scene {
           this.syncPhaserCamera(snapshot.view);
           this.callbacks.onCameraChange?.(snapshot);
         },
-        onHoverTile: (tile) => {
-          if (!tilesEqual(this.hoveredTile, tile)) {
+        onHoverTile: (tile, pointerInsideCanvas) => {
+          if (
+            !tilesEqual(this.hoveredTile, tile) ||
+            this.hoveredPointerInside !== pointerInsideCanvas
+          ) {
             this.hoveredTile = tile;
+            this.hoveredPointerInside = pointerInsideCanvas;
             this.overlayDirty = true;
             const terrain = tile ? this.gameMap.getTile(tile.tx, tile.ty) : null;
-            this.callbacks.onHoverTile?.(tile, terrain);
+            this.callbacks.onHoverTile?.(tile, terrain, pointerInsideCanvas);
           }
         },
         onSelectTile: (tile) => {

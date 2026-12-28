@@ -15,6 +15,7 @@ export class MapHud {
   private selectedTerrain: TerrainType | null = null;
   private hoveredTile: TilePos | null = null;
   private hoveredTerrain: TerrainType | null = null;
+  private hasHoverPointer = false;
   private zoom = 1;
   private edgeScrollEnabled = false;
 
@@ -72,9 +73,14 @@ export class MapHud {
     this.renderSelection();
   }
 
-  setHoveredTile(tile: TilePos | null, terrain: TerrainType | null): void {
+  setHoveredTile(
+    tile: TilePos | null,
+    terrain: TerrainType | null,
+    pointerInsideCanvas: boolean = tile !== null
+  ): void {
     this.hoveredTile = tile;
     this.hoveredTerrain = terrain;
+    this.hasHoverPointer = pointerInsideCanvas;
     this.renderHover();
   }
 
@@ -111,6 +117,10 @@ export class MapHud {
 
   private renderHover(): void {
     if (!this.hoverValueEl) return;
+    if (!this.hasHoverPointer) {
+      this.hoverValueEl.textContent = '—';
+      return;
+    }
     if (!this.hoveredTile || !this.hoveredTerrain) {
       this.hoverValueEl.textContent = t('outOfBoundsLabel', this.locale);
       return;

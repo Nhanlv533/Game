@@ -23,7 +23,7 @@ export interface CameraControllerConfig {
 
 export interface CameraControllerCallbacks {
   readonly onCameraChange: (snapshot: CameraSnapshot) => void;
-  readonly onHoverTile: (tile: TilePos | null) => void;
+  readonly onHoverTile: (tile: TilePos | null, pointerInsideCanvas: boolean) => void;
   readonly onSelectTile: (tile: TilePos | null) => void;
 }
 
@@ -266,7 +266,7 @@ export class CameraController {
     if (inside) {
       this.emitHoverFromCurrentPointer();
     } else {
-      this.callbacks.onHoverTile(null);
+      this.callbacks.onHoverTile(null, false);
     }
   };
 
@@ -297,7 +297,7 @@ export class CameraController {
   private readonly onCanvasPointerLeave = (): void => {
     this.pointerInsideCanvas = false;
     if (!this.isPanning) {
-      this.callbacks.onHoverTile(null);
+      this.callbacks.onHoverTile(null, false);
     }
   };
 
@@ -374,7 +374,7 @@ export class CameraController {
 
   private emitHoverFromCurrentPointer(): void {
     if (!this.pointerInsideCanvas || this.pointerScreenX === null || this.pointerScreenY === null) {
-      this.callbacks.onHoverTile(null);
+      this.callbacks.onHoverTile(null, false);
       return;
     }
     const tile = screenToTile(
@@ -385,6 +385,6 @@ export class CameraController {
       this.config.height,
       ISO_CONFIG
     );
-    this.callbacks.onHoverTile(tile);
+    this.callbacks.onHoverTile(tile, true);
   }
 }
