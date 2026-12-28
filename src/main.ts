@@ -3,6 +3,7 @@ import Phaser from 'phaser';
 import { GameWorld, generateMap } from './core';
 import { SIMULATION_CONFIG, TERRAIN_VISUAL_CONFIG } from './data/config';
 import { DEFAULT_LOCALE, nextLocale, type Locale } from './data/i18n';
+import { RESOURCE_GATHER_CONFIG } from './data/resources';
 import { MapScene } from './render/MapScene';
 import { MapHud } from './ui';
 
@@ -33,7 +34,7 @@ async function lockGameKeyboard(): Promise<void> {
     try {
       await nav.keyboard.lock(LOCKED_GAME_KEYS);
     } catch {
-      // Browser may decline Keyboard Lock outside trusted fullscreen contexts; safe to ignore.
+      // Safe fallback when Keyboard Lock is unavailable.
     }
   }
 }
@@ -44,7 +45,7 @@ function unlockGameKeyboard(): void {
     try {
       nav.keyboard.unlock();
     } catch {
-      // Safe no-op if keyboard was not locked.
+      // Safe no-op if not locked.
     }
   }
 }
@@ -66,7 +67,11 @@ async function toggleFullscreen(): Promise<void> {
 let currentLocale: Locale = DEFAULT_LOCALE;
 const gameMap = generateMap(SIMULATION_CONFIG.defaultSeed);
 const world = new GameWorld(gameMap, SIMULATION_CONFIG.defaultSeed);
-world.spawnStage2SandboxArmy();
+// Stage 3 sandbox starts Player 0 with 6 villagers for easy multi-villager gathering playtests
+world.setupInitialMatch({
+  player0Villagers: RESOURCE_GATHER_CONFIG.stage3Player0Villagers,
+  player1Villagers: RESOURCE_GATHER_CONFIG.standardStartingVillagers,
+});
 
 const hud = new MapHud({
   onToggleLocale: () => {
@@ -101,11 +106,8 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 const mapScene = new MapScene(world, {
-  onHoverTile: (tile, terrain, pointerInsideCanvas) => {
-    hud.setHoveredTile(tile, terrain, pointerInsideCanvas);
-  },
-  onSelectTile: (tile, terrain) => {
-    hud.setSelectedTile(tile, terrain);
+  onHoverTile: (info) => {
+    hud.setHoverInfo(info);
   },
   onSelectionChange: (selectedUnits) => {
     hud.setSelectedUnits(selectedUnits);
@@ -115,6 +117,9 @@ const mapScene = new MapScene(world, {
   },
   onCameraChange: (snapshot) => {
     hud.setCameraState(snapshot.view.zoom, snapshot.edgeScrollEnabled);
+  },
+  onResourcesChange: (resources) => {
+    hud.setResources(resources);
   },
 });
 

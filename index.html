@@ -16,9 +16,27 @@
       <div id="selection-box" aria-hidden="true"></div>
 
       <header id="hud-top">
-        <div class="hud-panel hud-brand">
-          <span id="hud-title" class="hud-title">Vương Triều</span>
-          <span id="hud-stage-badge" class="hud-badge">GĐ 2</span>
+        <div class="hud-panel hud-resources" aria-label="Resources">
+          <div class="res-item">
+            <span class="res-dot res-dot-wood"></span>
+            <span id="res-wood-label" class="res-label">Gỗ</span>
+            <span id="res-wood-value" class="res-value">200</span>
+          </div>
+          <div class="res-item">
+            <span class="res-dot res-dot-food"></span>
+            <span id="res-food-label" class="res-label">Thực</span>
+            <span id="res-food-value" class="res-value">200</span>
+          </div>
+          <div class="res-item">
+            <span class="res-dot res-dot-gold"></span>
+            <span id="res-gold-label" class="res-label">Vàng</span>
+            <span id="res-gold-value" class="res-value">100</span>
+          </div>
+          <div class="res-item">
+            <span class="res-dot res-dot-stone"></span>
+            <span id="res-stone-label" class="res-label">Đá</span>
+            <span id="res-stone-value" class="res-value">100</span>
+          </div>
         </div>
 
         <div class="hud-panel hud-metrics">
@@ -27,12 +45,7 @@
             <span id="hud-units-value" class="hud-value hud-value-accent">0 quân</span>
           </div>
           <div class="hud-divider"></div>
-          <div class="hud-metric">
-            <span id="hud-selected-label" class="hud-label">Ô đã chọn</span>
-            <span id="hud-selected-value" class="hud-value">Chưa chọn</span>
-          </div>
-          <div class="hud-divider"></div>
-          <div class="hud-metric">
+          <div class="hud-metric hud-metric-hover">
             <span id="hud-hover-label" class="hud-label">Đang trỏ</span>
             <span id="hud-hover-value" class="hud-value">—</span>
           </div>

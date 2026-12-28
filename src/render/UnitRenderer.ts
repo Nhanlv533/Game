@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import type { Unit } from '../core';
 import { ISO_CONFIG, SELECTION_CONFIG } from '../data/config';
+import { RESOURCE_STATS } from '../data/resources';
 import { PLAYER_COLORS, UNIT_STATS } from '../data/units';
 import { gridToWorld } from './iso';
 
@@ -13,6 +14,7 @@ interface MoveMarker {
 export class UnitRenderer {
   private readonly graphics: Phaser.GameObjects.Graphics;
   private readonly markers: MoveMarker[] = [];
+  private animTimeMs = 0;
 
   constructor(scene: Phaser.Scene, depth: number = 20) {
     this.graphics = scene.add.graphics();
@@ -28,6 +30,7 @@ export class UnitRenderer {
     selectedIds: ReadonlySet<number>,
     deltaMs: number
   ): void {
+    this.animTimeMs += deltaMs;
     this.graphics.clear();
 
     this.drawMoveMarkers(deltaMs);
@@ -81,18 +84,20 @@ export class UnitRenderer {
     const g = this.graphics;
 
     const footX = pos.wx;
-    const footY = pos.wy;
+    const gatherBob =
+      unit.state === 'gathering' ? Math.sin(this.animTimeMs * 0.015 + unit.id) * 1.4 : 0;
+    const footY = pos.wy + gatherBob;
     const r = stats.visualRadius;
     const h = stats.visualHeight;
 
     // Ground shadow
     g.fillStyle(0x000000, 0.28);
-    g.fillEllipse(footX, footY + 1, r * 2.1, r * 1.05);
+    g.fillEllipse(footX, pos.wy + 1, r * 2.1, r * 1.05);
 
     // Isometric selection ring under feet
     if (isSelected) {
       g.lineStyle(2, SELECTION_CONFIG.selectionRingColor, SELECTION_CONFIG.selectionRingAlpha);
-      g.strokeEllipse(footX, footY, r * 2.8, r * 1.45);
+      g.strokeEllipse(footX, pos.wy, r * 2.8, r * 1.45);
     }
 
     switch (unit.type) {
@@ -108,6 +113,15 @@ export class UnitRenderer {
       case 'cavalry':
         this.drawCavalry(footX, footY, r, h, palette);
         break;
+    }
+
+    // Small color-coded carry indicator dot on villagers holding resources
+    if (unit.carryType !== null && unit.carryAmount > 0) {
+      const carryColor = RESOURCE_STATS[unit.carryType].color;
+      g.fillStyle(carryColor, 1);
+      g.fillCircle(footX + r * 0.85, footY - h * 0.52, 3.6);
+      g.lineStyle(1, 0x111111, 0.9);
+      g.strokeCircle(footX + r * 0.85, footY - h * 0.52, 3.6);
     }
   }
 

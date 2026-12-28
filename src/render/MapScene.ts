@@ -6,7 +6,9 @@ import {
   type TilePos,
   type Unit,
 } from '../core';
+import type { BuildingType } from '../data/buildings';
 import { CAMERA_CONFIG, ISO_CONFIG, TERRAIN_VISUAL_CONFIG } from '../data/config';
+import type { ResourcePool, ResourceType } from '../data/resources';
 import {
   CameraController,
   SelectionController,
@@ -21,17 +23,22 @@ import {
   type CameraView,
 } from './iso';
 import { UnitRenderer } from './UnitRenderer';
+import { WorldEntityRenderer } from './WorldEntityRenderer';
+
+export interface HoverTileInfo {
+  readonly tile: TilePos | null;
+  readonly terrain: TerrainType | null;
+  readonly resourceType: ResourceType | null;
+  readonly buildingType: BuildingType | null;
+  readonly pointerInsideCanvas: boolean;
+}
 
 export interface MapSceneCallbacks {
-  readonly onHoverTile?: (
-    tile: TilePos | null,
-    terrain: TerrainType | null,
-    pointerInsideCanvas: boolean
-  ) => void;
-  readonly onSelectTile?: (tile: TilePos | null, terrain: TerrainType | null) => void;
+  readonly onHoverTile?: (info: HoverTileInfo) => void;
   readonly onSelectionChange?: (selectedUnits: readonly Unit[]) => void;
   readonly onSelectionBoxChange?: (box: SelectionBoxRect | null) => void;
   readonly onCameraChange?: (snapshot: CameraSnapshot) => void;
+  readonly onResourcesChange?: (resources: Readonly<ResourcePool>) => void;
 }
 
 const LEFT_MAP_TEXTURE_KEY = 'iso-map-left';
@@ -45,11 +52,13 @@ export class MapScene extends Phaser.Scene {
   private cameraController!: CameraController;
   private selectionController!: SelectionController;
   private overlayGraphics!: Phaser.GameObjects.Graphics;
+  private entityRenderer!: WorldEntityRenderer;
   private unitRenderer!: UnitRenderer;
   private hoveredTile: TilePos | null = null;
   private hoveredPointerInside = false;
   private selectedTile: TilePos | null = null;
   private overlayDirty = true;
+  private lastResourceSnapshot = '';
 
   constructor(world: GameWorld, callbacks: MapSceneCallbacks = {}) {
     super({ key: 'MapScene' });
@@ -66,6 +75,7 @@ export class MapScene extends Phaser.Scene {
     this.overlayGraphics = this.add.graphics();
     this.overlayGraphics.setDepth(10);
 
+    this.entityRenderer = new WorldEntityRenderer(this, 15);
     this.unitRenderer = new UnitRenderer(this, 20);
 
     const bounds = getMapWorldBounds(gameMap.width, gameMap.height, ISO_CONFIG);
@@ -103,7 +113,15 @@ export class MapScene extends Phaser.Scene {
             this.hoveredPointerInside = pointerInsideCanvas;
             this.overlayDirty = true;
             const terrain = tile ? gameMap.getTile(tile.tx, tile.ty) : null;
-            this.callbacks.onHoverTile?.(tile, terrain, pointerInsideCanvas);
+            const resource = tile ? this.world.getResourceAtTile(tile.tx, tile.ty) : undefined;
+            const building = tile ? this.world.getBuildingAtTile(tile.tx, tile.ty) : undefined;
+            this.callbacks.onHoverTile?.({
+              tile,
+              terrain,
+              resourceType: resource?.type ?? null,
+              buildingType: building?.type ?? null,
+              pointerInsideCanvas,
+            });
           }
         },
       }
@@ -131,20 +149,12 @@ export class MapScene extends Phaser.Scene {
         onSelectTile: (tile) => {
           this.selectedTile = tile;
           this.overlayDirty = true;
-          const terrain = tile ? gameMap.getTile(tile.tx, tile.ty) : null;
-          this.callbacks.onSelectTile?.(tile, terrain);
         },
         onFocusWorldPos: (wx, wy) => {
           this.cameraController.centerOnWorld(wx, wy);
         },
-        onIssueMove: (unitIds, target, worldPos) => {
-          this.world.enqueueCommand({
-            type: 'move',
-            playerId: 0,
-            unitIds,
-            target,
-          });
-          this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
+        onRightClickOrder: (unitIds, target, tile, worldPos) => {
+          this.handleRightClickOrder(unitIds, target, tile, worldPos);
         },
         onIssueStop: (unitIds) => {
           this.world.enqueueCommand({
@@ -162,6 +172,7 @@ export class MapScene extends Phaser.Scene {
       edgeScrollEnabled: this.cameraController.isEdgeScrollEnabled(),
     });
     this.callbacks.onSelectionChange?.([]);
+    this.emitResourcesIfChanged();
 
     this.scale.on('resize', (gameSize: Phaser.Structs.Size) => {
       this.cameraController.setViewport(gameSize.width, gameSize.height);
@@ -170,14 +181,19 @@ export class MapScene extends Phaser.Scene {
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.selectionController.destroy();
       this.cameraController.destroy();
+      this.entityRenderer.destroy();
       this.unitRenderer.destroy();
     });
   }
 
   override update(_time: number, delta: number): void {
-    this.clock.advance(delta, (_tick, dtSec) => {
+    const stepped = this.clock.advance(delta, (_tick, dtSec) => {
       this.world.step(dtSec);
     });
+
+    if (stepped > 0) {
+      this.emitResourcesIfChanged();
+    }
 
     this.cameraController.update(delta / 1000);
 
@@ -185,6 +201,12 @@ export class MapScene extends Phaser.Scene {
       this.redrawOverlay();
       this.overlayDirty = false;
     }
+
+    this.entityRenderer.render(
+      this.world.getBuildings(),
+      this.world.getResources(),
+      this.cameraController.getView()
+    );
 
     this.unitRenderer.render(
       this.world.getUnits(),
@@ -213,8 +235,93 @@ export class MapScene extends Phaser.Scene {
     return this.cameraController.getView();
   }
 
-  getSelectedTile(): TilePos | null {
-    return this.selectedTile;
+  private handleRightClickOrder(
+    unitIds: readonly number[],
+    target: { readonly x: number; readonly y: number },
+    tile: TilePos | null,
+    worldPos: { readonly wx: number; readonly wy: number }
+  ): void {
+    const selectedUnits = unitIds
+      .map((id) => this.world.getUnit(id))
+      .filter((u): u is Unit => u !== undefined && u.playerId === 0);
+    if (selectedUnits.length === 0) {
+      return;
+    }
+
+    const villagerIds = selectedUnits.filter((u) => u.type === 'villager').map((u) => u.id);
+    const nonVillagerIds = selectedUnits.filter((u) => u.type !== 'villager').map((u) => u.id);
+
+    if (tile) {
+      // 1. Right-click on a live resource node -> gather for villagers
+      const resource = this.world.getResourceAtTile(tile.tx, tile.ty);
+      if (resource && resource.remaining > 0 && villagerIds.length > 0) {
+        this.world.enqueueCommand({
+          type: 'gather',
+          playerId: 0,
+          unitIds: villagerIds,
+          resourceId: resource.id,
+        });
+        if (nonVillagerIds.length > 0) {
+          this.world.enqueueCommand({
+            type: 'move',
+            playerId: 0,
+            unitIds: nonVillagerIds,
+            target,
+          });
+        }
+        const nodeWorld = tileCenterToWorld(resource.tx, resource.ty, ISO_CONFIG);
+        this.unitRenderer.addMoveMarker(nodeWorld.wx, nodeWorld.wy);
+        return;
+      }
+
+      // 2. Right-click on an owned dropoff building (Town Center) -> drop off cargo for carrying villagers
+      const building = this.world.getBuildingAtTile(tile.tx, tile.ty);
+      if (building && building.playerId === 0 && building.isDropoff) {
+        const carrierIds = selectedUnits
+          .filter((u) => u.type === 'villager' && u.carryAmount > 0)
+          .map((u) => u.id);
+        const otherIds = selectedUnits
+          .filter((u) => !(u.type === 'villager' && u.carryAmount > 0))
+          .map((u) => u.id);
+
+        if (carrierIds.length > 0) {
+          this.world.enqueueCommand({
+            type: 'dropoff',
+            playerId: 0,
+            unitIds: carrierIds,
+            buildingId: building.id,
+          });
+          if (otherIds.length > 0) {
+            this.world.enqueueCommand({
+              type: 'move',
+              playerId: 0,
+              unitIds: otherIds,
+              target,
+            });
+          }
+          this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
+          return;
+        }
+      }
+    }
+
+    // 3. Default right-click -> move order
+    this.world.enqueueCommand({
+      type: 'move',
+      playerId: 0,
+      unitIds,
+      target,
+    });
+    this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
+  }
+
+  private emitResourcesIfChanged(): void {
+    const res = this.world.getPlayerResources(0);
+    const key = `${res.wood}|${res.food}|${res.gold}|${res.stone}`;
+    if (key !== this.lastResourceSnapshot) {
+      this.lastResourceSnapshot = key;
+      this.callbacks.onResourcesChange?.(res);
+    }
   }
 
   private syncPhaserCamera(view: CameraView): void {
@@ -438,7 +545,7 @@ function drawTerrainFeature(
   tileW: number,
   tileH: number
 ): void {
-  if (terrain === 'grass') {
+  if (terrain === 'grass' || terrain === 'forest') {
     return;
   }
 
@@ -453,28 +560,6 @@ function drawTerrainFeature(
     ctx.moveTo(center.wx - tileW * 0.06, center.wy + 4);
     ctx.lineTo(center.wx + tileW * 0.18, center.wy + 4);
     ctx.stroke();
-    return;
-  }
-
-  if (terrain === 'forest') {
-    ctx.fillStyle = TERRAIN_VISUAL_CONFIG.forestTrunk;
-    ctx.fillRect(center.wx - 2.5, center.wy - 6, 5, 9);
-
-    ctx.fillStyle = TERRAIN_VISUAL_CONFIG.forestCanopyDark;
-    ctx.beginPath();
-    ctx.moveTo(center.wx, center.wy - 26);
-    ctx.lineTo(center.wx + 13, center.wy - 4);
-    ctx.lineTo(center.wx - 13, center.wy - 4);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = TERRAIN_VISUAL_CONFIG.forestCanopyLight;
-    ctx.beginPath();
-    ctx.moveTo(center.wx, center.wy - 26);
-    ctx.lineTo(center.wx + 9, center.wy - 9);
-    ctx.lineTo(center.wx - 11, center.wy - 7);
-    ctx.closePath();
-    ctx.fill();
     return;
   }
 

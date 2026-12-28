@@ -22,6 +22,8 @@ export class GameMap {
   readonly seed: number;
   readonly spawns: readonly [TilePos, TilePos];
   private readonly tiles: TerrainType[];
+  /** Dynamic occupancy mask for buildings and live resource nodes (1 = blocked, 0 = clear). */
+  private readonly blocked: Uint8Array;
 
   constructor(
     width: number,
@@ -38,6 +40,7 @@ export class GameMap {
     this.seed = seed;
     this.spawns = spawns;
     this.tiles = tiles;
+    this.blocked = new Uint8Array(width * height);
   }
 
   inBounds(tx: number, ty: number): boolean {
@@ -58,8 +61,33 @@ export class GameMap {
     return this.tiles[ty * this.width + tx] ?? null;
   }
 
-  isPassable(tx: number, ty: number): boolean {
+  setTerrain(tx: number, ty: number, terrain: TerrainType): void {
+    if (!this.inBounds(tx, ty)) {
+      return;
+    }
+    this.tiles[ty * this.width + tx] = terrain;
+  }
+
+  setTileBlocked(tx: number, ty: number, isBlocked: boolean): void {
+    if (!this.inBounds(tx, ty)) {
+      return;
+    }
+    this.blocked[ty * this.width + tx] = isBlocked ? 1 : 0;
+  }
+
+  isTileBlocked(tx: number, ty: number): boolean {
+    if (!this.inBounds(tx, ty)) {
+      return true;
+    }
+    return this.blocked[ty * this.width + tx] === 1;
+  }
+
+  isTerrainPassable(tx: number, ty: number): boolean {
     return this.getTile(tx, ty) === 'grass';
+  }
+
+  isPassable(tx: number, ty: number): boolean {
+    return this.getTile(tx, ty) === 'grass' && !this.isTileBlocked(tx, ty);
   }
 
   getAllTiles(): readonly TerrainType[] {
@@ -234,7 +262,6 @@ export function generateMap(
 
   const placeFeaturePairs = (count: number, terrain: TerrainType): void => {
     for (let i = 0; i < count; i += 1) {
-      // Restrict center to upper-left/half-plane before mirroring to avoid double-stacking
       const cx = rng.nextInt(2, width - 2);
       const cy = rng.nextInt(2, Math.max(3, Math.floor(height / 2) + 6));
       const radius = rng.nextFloat(minRadius, maxRadius);
@@ -246,7 +273,6 @@ export function generateMap(
   placeFeaturePairs(cliffClusterPairs, 'cliff');
   placeFeaturePairs(forestClusterPairs, 'forest');
 
-  // Guarantee connectivity between both spawn zones
   if (!hasPassablePath(tiles, width, height, spawns[0], spawns[1])) {
     carveCorridor(tiles, width, height, spawns[0], spawns[1]);
   }

@@ -14,13 +14,13 @@ export interface TilePos {
 
 /**
  * Unified command protocol shared by both human input and AI controller.
- * Additional payloads will be expanded in Stages 2-7.
  */
 export type Command =
   | { readonly type: 'move'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly target: GridPos }
   | { readonly type: 'attackMove'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly target: GridPos }
   | { readonly type: 'stop'; readonly playerId: PlayerId; readonly unitIds: readonly number[] }
   | { readonly type: 'gather'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly resourceId: number }
+  | { readonly type: 'dropoff'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly buildingId: number }
   | { readonly type: 'build'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly buildingType: string; readonly tile: TilePos }
   | { readonly type: 'repair'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly buildingId: number }
   | { readonly type: 'cancelConstruction'; readonly playerId: PlayerId; readonly buildingId: number }

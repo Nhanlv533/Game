@@ -3,11 +3,11 @@
 ## Tổng quan giai đoạn
 | GĐ | Trạng thái | Ghi chú |
 |---|---|---|
-| 0 | Hoàn thành | Đã dựng project, lint, test, build, kiểm thử trình duyệt & chụp ảnh |
+| 0 | Hoàn thành | Dựng project, lint, test, build, kiểm thử trình duyệt & chụp ảnh |
 | 1 | Hoàn thành | Bản đồ isometric 64×64, camera kéo & zoom, bấm sáng đúng ô + sửa lỗi HUD "—" |
-| 2 | Hoàn thành | Chọn quân, A* + tách va chạm, nhóm quân Ctrl+1..9/1..9, nút toàn màn hình, chặn phím trình duyệt, sửa dừng đích bị chiếm (34 test) |
-| 3 | Tiếp theo | 4 tài nguyên, dân khai thác và mang về |
-| 4 | Chưa làm | Đặt móng, xây, sửa, trần dân số, hàng đợi sinh quân |
+| 2 | Hoàn thành | Chọn quân, A* + tách va chạm, nhóm quân Ctrl+1..9/1..9, nút toàn màn hình, chặn phím trình duyệt |
+| 3 | Hoàn thành | Nhà chính 3×3 & 4 tài nguyên đối xứng, dân khai thác/xếp hàng/nộp đồ/tự tìm mỏ mới, bảo toàn 100% (40 test) |
+| 4 | Tiếp theo | Đặt móng, xây, sửa, trần dân số, hàng đợi sinh quân |
 | 5 | Chưa làm | Chiến đấu, đạn vật lý, khắc chế, tháp, thắng/thua |
 | 6 | Chưa làm | Máy đối thủ (tuân thủ sương mù, không gian lận) |
 | 7 | Chưa làm | Sương mù 3 trạng thái, minimap, phím tắt, lên đời 2 |
@@ -20,20 +20,25 @@
 - **Còn lỗi:** Không có.
 
 ### Giai đoạn 1 — Hoàn thành (2026-12-28)
-- **Đã xong:**
-  - `GameMap` 64×64 đối xứng cân bằng theo seed (`src/core/map.ts`), module toán isometric (`src/render/iso.ts`), `MapScene`, `CameraController`, `MapHud`, 11 test mới (`map.test.ts`, `iso.test.ts`).
-  - Bật GitHub Pages tự động deploy qua `.github/workflows/deploy-pages.yml` (`https://nhanlv533.github.io/Game/`).
-  - Sửa lỗi ô **Đang trỏ** hiển thị `"—"` lúc mới mở.
+- **Đã xong:** `GameMap` 64×64 đối xứng theo seed, `src/render/iso.ts`, `MapScene`, `CameraController`, `MapHud`, bật GitHub Pages auto-deploy (`https://nhanlv533.github.io/Game/`), sửa lỗi HUD `"—"`.
 - **Còn lỗi:** Không có.
 
-### Giai đoạn 2 — Hoàn thành + Hoàn thiện trước GĐ 3 (2026-12-28)
+### Giai đoạn 2 — Hoàn thành (2026-12-28)
+- **Đã xong:** Chỉ số 4 loại quân (`src/data/units.ts`), A\* 8 hướng chặn cắt góc, đội hình BFS, spatial hash separation, nhóm quân `Ctrl+1..9`/`1..9` nhảy camera, nút toàn màn hình + `navigator.keyboard.lock`, chặn xung đột phím trình duyệt, sửa lỗi dừng khi đích bị đồng đội chiếm + test 200 lệnh ngẫu nhiên.
+- **Còn lỗi:** Không có.
+
+### Giai đoạn 3 — Hoàn thành (2026-12-28)
 - **Đã xong:**
-  - Chỉ số 4 loại đơn vị (`src/data/units.ts`), A\* 8 hướng chặn cắt góc (`src/core/pathfinding.ts`), chia slot đội hình BFS né ô đã bị đồng đội `idle` chiếm (`src/core/formation.ts`), mô phỏng fixed-tick 20/giây với spatial hash separation (`src/core/world.ts`).
-  - **Sửa lỗi quân đi hoài khi đích bị đồng đội chiếm (kể cả cách đích ~2+ ô):** dùng tiến bộ đơn điệu `bestDistToWaypoint`, ưu tiên slot trống quanh đám đông, giới hạn số lần repath và tự dừng gọn về `idle` mà vẫn giữ thông suốt khe 1 ô.
-  - **Nhóm quân & Toàn màn hình:** `Ctrl+1..9` (`event.code` + `preventDefault`) lưu nhóm, bấm `1..9` một lần chọn lại và nhảy camera tới tâm nhóm; thêm nút Toàn màn hình kèm `navigator.keyboard.lock()` / `unlock()`.
-  - **Chặn xung đột phím tắt trình duyệt:** `Ctrl+-` / `Ctrl++` không zoom game; `Ctrl+S` gọi `preventDefault()` không mở hộp lưu trang và không dừng quân; mọi phím game bỏ qua khi giữ `Ctrl`/`Meta`/`Alt`.
-  - Cố định chiều rộng ô HUD để thanh trên cùng giữ gọn 1 hàng không bị nhảy khi di chuột trên màn hình 1280px.
-  - Tự kiểm tra: `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (7 file, **34/34 test pass** — gồm test hồi quy đích bị cụm đồng đội chiếm >2 ô và **test stress 200 lệnh di chuyển ngẫu nhiên** toàn bộ 20 quân đều về `idle`), `npm run build` (pass).
-  - Tự kiểm thử trình duyệt (`npm run dev`): 0 lỗi console/JS; đã thử `Ctrl+1` lưu nhóm, `Escape` bỏ chọn, kéo camera đi xa rồi bấm `1` nhảy camera về đúng 20 quân; xác nhận `Ctrl+-` / `Ctrl++` giữ nguyên `100%`, `+` thường tăng `115%`, `Ctrl+S` không mở hộp lưu trang; nút Toàn màn hình hoạt động không lỗi.
-- **Còn lỗi:** Không có. *(Ghi chú minh bạch: `navigator.keyboard.lock()` phụ thuộc hỗ trợ từng trình duyệt và chỉ có hiệu lực khi thực sự vào fullscreen bằng thao tác người dùng trên trình duyệt máy thật — trong headless browser không đo được OS-level key lock.)*
-- **Việc tiếp theo:** Giai đoạn 3 — 4 tài nguyên (Gỗ, Thực, Vàng, Đá), dân khai thác và mang về Nhà chính/Kho, tự lặp lại và tự tìm mỏ gần đó khi hết mỏ.
+  - Dữ liệu cấu hình đầy đủ trong `src/data/resources.ts` (Gỗ 100 / 0.45/s, Thực 150 / 0.50/s, Vàng 600 / 0.45/s, Đá 450 / 0.40/s, sức mang 10, kho khởi điểm `200/200/100/100`) và `src/data/buildings.ts` (Nhà chính `3×3`, 2400 HP, nhận cả 4 tài nguyên).
+  - Lớp chặn ô động trong `src/core/map.ts` (`setTileBlocked`): Nhà chính & các mỏ tài nguyên chặn A\*, mỏ cạn lập tức xoá và gỡ chặn ô đi lại bình thường.
+  - Thực thể `Building` (`src/core/building.ts`), `ResourceNode` & sinh mỏ đối xứng cân bằng 2 bên (`src/core/resource.ts`), và máy trạng thái khai thác trong `GameWorld` (`src/core/world.ts`):
+    - Dân tự đi tới ô trống quanh mỏ, đứng gọn (kèm hard overlap projection tránh nén va chạm), xếp hàng chờ yên (`waiting_for_resource`) khi mỏ bị vây kín và tự lấp chỗ khi có dân mang đồ về.
+    - Mỏ cạn: gỡ chặn ô, dân đang cầm đồ lỡ cỡ mang ngay về nộp Nhà chính rồi mới tự tìm mỏ cùng loại gần nhất trong 12 ô.
+    - Xử lý đổi lệnh giữa chừng: `move`/`stop` giữ nguyên đồ đang mang; đổi mỏ cùng loại gom tiếp; đổi mỏ khác loại kiểu AoE 2 (chỉ bỏ đồ cũ vào `discardedResources` khi bắt đầu nhát khai thác đầu tiên ở mỏ mới); chuột phải vào Nhà chính phe mình nộp xong đứng nghỉ (`idle`).
+    - Hạch toán nguyên tử số nguyên (`getResourceAccounting()`) bảo toàn tổng tài nguyên tuyệt đối (sai số = 0).
+  - Giao diện & Render: `WorldEntityRenderer` (vẽ Nhà chính 3×3 + 4 loại mỏ có viewport culling), chấm màu đồ trên dân (`UnitRenderer`), chuột phải ngữ cảnh (`SelectionController`), thanh 4 tài nguyên Gỗ/Thực/Vàng/Đá gọn 1 hàng trên `MapHud`. Riêng GĐ 3 đặt tạm 6 Dân cho Player 0 (sang GĐ 4 trả về 3 Dân khi có sinh dân).
+  - Unit & stress tests (`tests/core/economy.test.ts` — 6 test): cân bằng 2 bên & chặn A\*, vòng lặp tự động, 8 dân xếp hàng 1 hốc mỏ hẹp, mỏ cạn mở đường + nộp đồ lỡ cỡ + tìm mỏ mới, đủ 4 tình huống đổi lệnh giữa chừng, và **test mô phỏng chạy dài 3.600 tick (12 dân, 4 loại mỏ)** bảo toàn tổng tài nguyên sai số = 0.
+  - Tự kiểm tra: `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (8 file, **40/40 test pass**), `npm run build` (pass).
+  - Tự kiểm thử trình duyệt (`npm run dev`): 0 lỗi console/JS; thanh HUD 4 tài nguyên gọn 1 hàng (48px); chọn 6 × Dân chuột phải bụi quả `(9, 58) • Thực` → cả 6 dân gom đủ 10 mang chấm đỏ về Nhà chính làm Thực tăng `200 → 260` rồi tự quay lại khai thác chuyến thứ 2.
+- **Còn lỗi:** Không có. *(Ghi chú minh bạch: trên trình duyệt mới trực tiếp chơi thử luồng hái quả → nộp → quay lại làm tiếp; các trường hợp mỏ cạn, đổi lệnh sang mỏ khác loại, manual dropoff và chạy dài 3.600 tick được xác nhận qua unit test tự động ở `tests/core/economy.test.ts`.)*
+- **Việc tiếp theo:** Giai đoạn 4 — Đặt móng, xây dựng & sửa công trình, giới hạn dân số (tối đa 50), hàng đợi sinh quân (tối đa 5/nhà) + rally point, và trả Player 0 về đúng 3 Dân khởi điểm.

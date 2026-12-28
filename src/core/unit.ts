@@ -1,7 +1,14 @@
+import type { ResourceType } from '../data/resources';
 import { UNIT_STATS, type UnitType } from '../data/units';
 import type { GridPos, PlayerId } from './types';
 
-export type UnitState = 'idle' | 'moving';
+export type UnitState =
+  | 'idle'
+  | 'moving'
+  | 'moving_to_resource'
+  | 'waiting_for_resource'
+  | 'gathering'
+  | 'returning_resource';
 
 export interface Unit {
   readonly id: number;
@@ -22,6 +29,16 @@ export interface Unit {
   noProgressTicks: number;
   bestDistToWaypoint: number;
   repathAttempts: number;
+  // Stage 3 villager economy state
+  carryType: ResourceType | null;
+  carryAmount: number;
+  gatherProgress: number;
+  targetResourceId: number | null;
+  lastResourceType: ResourceType | null;
+  lastResourcePos: GridPos | null;
+  targetDropoffId: number | null;
+  resumeGatherAfterDropoff: boolean;
+  waitPollTicks: number;
 }
 
 export function createUnit(
@@ -51,5 +68,14 @@ export function createUnit(
     noProgressTicks: 0,
     bestDistToWaypoint: Infinity,
     repathAttempts: 0,
+    carryType: null,
+    carryAmount: 0,
+    gatherProgress: 0,
+    targetResourceId: null,
+    lastResourceType: null,
+    lastResourcePos: null,
+    targetDropoffId: null,
+    resumeGatherAfterDropoff: false,
+    waitPollTicks: 0,
   };
 }

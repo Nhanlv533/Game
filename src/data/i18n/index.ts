@@ -4,7 +4,7 @@ export const DEFAULT_LOCALE: Locale = 'vi';
 
 const vi = {
   gameTitle: 'Vương Triều',
-  stageBadge: 'GĐ 2 • Điều quân & A*',
+  stageBadge: 'GĐ 3 • Khai thác tài nguyên',
   languageToggle: 'VI',
   edgeScrollOn: 'Kéo viền: Bật',
   edgeScrollOff: 'Kéo viền: Tắt',
@@ -20,11 +20,16 @@ const vi = {
   unitsCount: '{count} quân',
   outOfBoundsLabel: 'Ngoài bản đồ',
   controlsHint:
-    'Chuột trái/Kéo: chọn • Chuột phải: đi • Ctrl+1..9 / 1..9: nhóm quân • S: dừng • Mũi tên/Chuột giữa: camera • Cuộn: zoom',
+    'Chuột trái/Kéo: chọn dân • Chuột phải mỏ: khai thác • Chuột phải Nhà chính: nộp đồ • Ctrl+1..9/1..9: nhóm • S: dừng',
   terrain_grass: 'Đồng cỏ',
   terrain_forest: 'Rừng cây',
   terrain_water: 'Mặt nước',
   terrain_cliff: 'Vách đá',
+  resource_wood: 'Gỗ',
+  resource_food: 'Thực',
+  resource_gold: 'Vàng',
+  resource_stone: 'Đá',
+  building_town_center: 'Nhà chính',
   unit_villager: 'Dân',
   unit_infantry: 'Bộ binh',
   unit_archer: 'Cung thủ',
@@ -35,7 +40,7 @@ export type TranslationKey = keyof typeof vi;
 
 const en: Record<TranslationKey, string> = {
   gameTitle: 'Realm of Ages',
-  stageBadge: 'Stage 2 • Selection & A*',
+  stageBadge: 'Stage 3 • Economy & Gathering',
   languageToggle: 'EN',
   edgeScrollOn: 'Edge scroll: On',
   edgeScrollOff: 'Edge scroll: Off',
@@ -51,11 +56,16 @@ const en: Record<TranslationKey, string> = {
   unitsCount: '{count} units',
   outOfBoundsLabel: 'Outside map',
   controlsHint:
-    'Left-click/Drag: select • Right-click: move • Ctrl+1..9 / 1..9: groups • S: stop • Arrows/Middle-drag: camera • Scroll: zoom',
+    'Left-click/Drag: select villagers • Right-click resource: gather • Right-click TC: drop off • Ctrl+1..9/1..9: groups • S: stop',
   terrain_grass: 'Grassland',
   terrain_forest: 'Forest',
   terrain_water: 'Water',
   terrain_cliff: 'Cliff',
+  resource_wood: 'Wood',
+  resource_food: 'Food',
+  resource_gold: 'Gold',
+  resource_stone: 'Stone',
+  building_town_center: 'Town Center',
   unit_villager: 'Villager',
   unit_infantry: 'Infantry',
   unit_archer: 'Archer',

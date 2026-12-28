@@ -1,14 +1,58 @@
+import type { BuildingType } from '../data/buildings';
 import { MOVEMENT_CONFIG, SIMULATION_CONFIG } from '../data/config';
+import {
+  createEmptyResourcePool,
+  createResourcePool,
+  RESOURCE_GATHER_CONFIG,
+  RESOURCE_GEN_CONFIG,
+  RESOURCE_STATS,
+  RESOURCE_TYPES,
+  STARTING_RESOURCES,
+  type ResourcePool,
+  type ResourceType,
+} from '../data/resources';
 import { STAGE2_INITIAL_ARMY, type UnitType } from '../data/units';
+import {
+  buildingContainsTile,
+  createBuilding,
+  distanceToBuildingAABB,
+  getBuildingCenter,
+  getBuildingPerimeterTiles,
+  type Building,
+} from './building';
 import { computeFormationTargets } from './formation';
 import type { GameMap } from './map';
 import { findPath, hasClearLineOfSight } from './pathfinding';
+import {
+  createResourceNode,
+  distanceToResourceAABB,
+  getResourceAdjacentPassableTiles,
+  placeSymmetricResourceCluster,
+  type ResourceNode,
+} from './resource';
 import { SeededRng } from './rng';
-import type { Command, GridPos, PlayerId } from './types';
-import { createUnit, type Unit } from './unit';
+import type { Command, GridPos, PlayerId, TilePos } from './types';
+import { createUnit, type Unit, type UnitState } from './unit';
 
 function clampFloat(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
+}
+
+function isWalkingState(state: UnitState): boolean {
+  return state === 'moving' || state === 'moving_to_resource' || state === 'returning_resource';
+}
+
+export interface InitialMatchOptions {
+  readonly player0Villagers?: number;
+  readonly player1Villagers?: number;
+}
+
+export interface ResourceAccounting {
+  readonly inStockpiles: ResourcePool;
+  readonly carriedByUnits: ResourcePool;
+  readonly remainingInNodes: ResourcePool;
+  readonly discarded: ResourcePool;
+  readonly grandTotal: ResourcePool;
 }
 
 export class GameWorld {
@@ -17,8 +61,22 @@ export class GameWorld {
 
   private readonly units: Unit[] = [];
   private readonly unitById = new Map<number, Unit>();
+  private readonly buildings: Building[] = [];
+  private readonly buildingById = new Map<number, Building>();
+  private readonly resources: ResourceNode[] = [];
+  private readonly resourceById = new Map<number, ResourceNode>();
+  private readonly resourceByTile = new Map<number, ResourceNode>();
   private readonly commandQueue: Command[] = [];
+
+  private readonly playerResources: Record<PlayerId, ResourcePool> = {
+    0: createResourcePool(STARTING_RESOURCES),
+    1: createResourcePool(STARTING_RESOURCES),
+  };
+  private readonly discardedResources: ResourcePool = createEmptyResourcePool();
+
   private nextUnitId = 1;
+  private nextBuildingId = 1;
+  private nextResourceId = 1;
   private tick = 0;
 
   constructor(map: GameMap, seed: number = map.seed) {
@@ -38,6 +96,85 @@ export class GameWorld {
     return this.unitById.get(id);
   }
 
+  getBuildings(): readonly Building[] {
+    return this.buildings;
+  }
+
+  getBuilding(id: number): Building | undefined {
+    return this.buildingById.get(id);
+  }
+
+  getBuildingAtTile(tx: number, ty: number): Building | undefined {
+    for (const b of this.buildings) {
+      if (buildingContainsTile(b, tx, ty)) {
+        return b;
+      }
+    }
+    return undefined;
+  }
+
+  getResources(): readonly ResourceNode[] {
+    return this.resources;
+  }
+
+  getResource(id: number): ResourceNode | undefined {
+    return this.resourceById.get(id);
+  }
+
+  getResourceAtTile(tx: number, ty: number): ResourceNode | undefined {
+    if (!this.map.inBounds(tx, ty)) {
+      return undefined;
+    }
+    return this.resourceByTile.get(ty * this.map.width + tx);
+  }
+
+  getPlayerResources(playerId: PlayerId): Readonly<ResourcePool> {
+    return this.playerResources[playerId];
+  }
+
+  getDiscardedResources(): Readonly<ResourcePool> {
+    return this.discardedResources;
+  }
+
+  /**
+   * Computes exact integer conservation totals across stockpiles, villager cargo,
+   * live resource nodes, and discarded cargo.
+   */
+  getResourceAccounting(): ResourceAccounting {
+    const inStockpiles = createEmptyResourcePool();
+    const carriedByUnits = createEmptyResourcePool();
+    const remainingInNodes = createEmptyResourcePool();
+    const discarded = createResourcePool(this.discardedResources);
+    const grandTotal = createEmptyResourcePool();
+
+    for (const type of RESOURCE_TYPES) {
+      inStockpiles[type] = this.playerResources[0][type] + this.playerResources[1][type];
+    }
+
+    for (const u of this.units) {
+      if (u.carryType !== null && u.carryAmount > 0) {
+        carriedByUnits[u.carryType] += u.carryAmount;
+      }
+    }
+
+    for (const node of this.resources) {
+      remainingInNodes[node.type] += node.remaining;
+    }
+
+    for (const type of RESOURCE_TYPES) {
+      grandTotal[type] =
+        inStockpiles[type] + carriedByUnits[type] + remainingInNodes[type] + discarded[type];
+    }
+
+    return {
+      inStockpiles,
+      carriedByUnits,
+      remainingInNodes,
+      discarded,
+      grandTotal,
+    };
+  }
+
   spawnUnit(playerId: PlayerId, type: UnitType, x: number, y: number): Unit {
     const pad = MOVEMENT_CONFIG.mapEdgePadding;
     const clampedX = clampFloat(x, pad, this.map.width - pad);
@@ -49,9 +186,151 @@ export class GameWorld {
     return unit;
   }
 
+  addBuilding(playerId: PlayerId, type: BuildingType, tx: number, ty: number): Building {
+    const building = createBuilding(this.nextBuildingId++, playerId, type, tx, ty);
+    this.buildings.push(building);
+    this.buildingById.set(building.id, building);
+
+    if (!building.walkable) {
+      for (let dy = 0; dy < building.height; dy += 1) {
+        for (let dx = 0; dx < building.width; dx += 1) {
+          this.map.setTileBlocked(tx + dx, ty + dy, true);
+        }
+      }
+    }
+
+    return building;
+  }
+
+  addResourceNode(
+    type: ResourceType,
+    tx: number,
+    ty: number,
+    amount: number = RESOURCE_STATS[type].initialAmount
+  ): ResourceNode | null {
+    if (!this.map.inBounds(tx, ty)) {
+      return null;
+    }
+    const key = ty * this.map.width + tx;
+    if (this.resourceByTile.has(key)) {
+      return null;
+    }
+    if (this.map.getTile(tx, ty) === 'forest') {
+      this.map.setTerrain(tx, ty, 'grass');
+    }
+    if (!this.map.isPassable(tx, ty)) {
+      return null;
+    }
+
+    const node = createResourceNode(this.nextResourceId++, type, tx, ty, amount);
+    this.resources.push(node);
+    this.resourceById.set(node.id, node);
+    this.resourceByTile.set(key, node);
+    this.map.setTileBlocked(tx, ty, true);
+    return node;
+  }
+
   /**
-   * Spawns the Stage 2 20-unit sandbox army cleanly in non-overlapping passable tiles
-   * around Player 0's starting area.
+   * Initializes a symmetric match:
+   * - 1 Town Center (3x3) for each side at symmetric spawn points
+   * - Converts map forest tiles into harvestable wood nodes + places symmetric wood/food/gold/stone clusters
+   * - Spawns starting villagers adjacent to each Town Center
+   * - Resets both stockpiles to STARTING_RESOURCES (200W, 200F, 100G, 100S)
+   */
+  setupInitialMatch(options: InitialMatchOptions = {}): void {
+    const p0Villagers = options.player0Villagers ?? RESOURCE_GATHER_CONFIG.standardStartingVillagers;
+    const p1Villagers = options.player1Villagers ?? RESOURCE_GATHER_CONFIG.standardStartingVillagers;
+
+    this.playerResources[0] = createResourcePool(STARTING_RESOURCES);
+    this.playerResources[1] = createResourcePool(STARTING_RESOURCES);
+    this.discardedResources.wood = 0;
+    this.discardedResources.food = 0;
+    this.discardedResources.gold = 0;
+    this.discardedResources.stone = 0;
+
+    // 1. Place symmetric 3x3 Town Centers centered on spawns[0] and spawns[1]
+    const tc0 = this.addBuilding(0, 'town_center', this.map.spawns[0].tx - 1, this.map.spawns[0].ty - 1);
+    const tc1 = this.addBuilding(1, 'town_center', this.map.spawns[1].tx - 1, this.map.spawns[1].ty - 1);
+    const tc0Center = getBuildingCenter(tc0);
+    const tc1Center = getBuildingCenter(tc1);
+
+    // 2. Convert every existing forest terrain tile into a harvestable wood ResourceNode
+    for (let ty = 0; ty < this.map.height; ty += 1) {
+      for (let tx = 0; tx < this.map.width; tx += 1) {
+        if (this.map.getTile(tx, ty) === 'forest') {
+          this.map.setTerrain(tx, ty, 'grass');
+          this.addResourceNode('wood', tx, ty);
+        }
+      }
+    }
+
+    // 3. Place balanced symmetric resource clusters around both Town Centers
+    const baseAngle = this.rng.nextFloat(0, Math.PI * 2);
+    const clusterSpecs = [
+      {
+        type: 'food' as const,
+        count: RESOURCE_GEN_CONFIG.berryCount,
+        minDist: RESOURCE_GEN_CONFIG.berryMinDist,
+        maxDist: RESOURCE_GEN_CONFIG.berryMaxDist,
+        angleRad: baseAngle,
+      },
+      {
+        type: 'wood' as const,
+        count: RESOURCE_GEN_CONFIG.nearWoodCount,
+        minDist: RESOURCE_GEN_CONFIG.nearWoodMinDist,
+        maxDist: RESOURCE_GEN_CONFIG.nearWoodMaxDist,
+        angleRad: baseAngle + Math.PI * 0.5,
+      },
+      {
+        type: 'gold' as const,
+        count: RESOURCE_GEN_CONFIG.primaryGoldCount,
+        minDist: RESOURCE_GEN_CONFIG.primaryGoldMinDist,
+        maxDist: RESOURCE_GEN_CONFIG.primaryGoldMaxDist,
+        angleRad: baseAngle + Math.PI,
+      },
+      {
+        type: 'stone' as const,
+        count: RESOURCE_GEN_CONFIG.primaryStoneCount,
+        minDist: RESOURCE_GEN_CONFIG.primaryStoneMinDist,
+        maxDist: RESOURCE_GEN_CONFIG.primaryStoneMaxDist,
+        angleRad: baseAngle + Math.PI * 1.5,
+      },
+      {
+        type: 'gold' as const,
+        count: RESOURCE_GEN_CONFIG.secondaryGoldCount,
+        minDist: RESOURCE_GEN_CONFIG.secondaryGoldMinDist,
+        maxDist: RESOURCE_GEN_CONFIG.secondaryGoldMaxDist,
+        angleRad: baseAngle + Math.PI * 0.25,
+      },
+      {
+        type: 'stone' as const,
+        count: RESOURCE_GEN_CONFIG.secondaryStoneCount,
+        minDist: RESOURCE_GEN_CONFIG.secondaryStoneMinDist,
+        maxDist: RESOURCE_GEN_CONFIG.secondaryStoneMaxDist,
+        angleRad: baseAngle + Math.PI * 1.25,
+      },
+    ];
+
+    for (const spec of clusterSpecs) {
+      placeSymmetricResourceCluster(
+        this.map,
+        tc0Center,
+        tc1Center,
+        spec,
+        this.rng,
+        (type, tx, ty) => {
+          this.addResourceNode(type, tx, ty);
+        }
+      );
+    }
+
+    // 4. Spawn starting villagers on passable tiles around each Town Center
+    this.spawnVillagersAroundBuilding(tc0, p0Villagers);
+    this.spawnVillagersAroundBuilding(tc1, p1Villagers);
+  }
+
+  /**
+   * Spawns the Stage 2 20-unit sandbox army (retained for Stage 2 unit/stress tests).
    */
   spawnStage2SandboxArmy(): readonly Unit[] {
     const totalCount = STAGE2_INITIAL_ARMY.reduce((sum, entry) => sum + entry.count, 0);
@@ -82,7 +361,24 @@ export class GameWorld {
     this.tick += 1;
 
     this.processCommands();
+    this.updateEconomyStates(dtSec);
     this.updateUnits(dtSec);
+  }
+
+  private spawnVillagersAroundBuilding(building: Building, count: number): void {
+    const perimeter = getBuildingPerimeterTiles(this.map, building);
+    const center = getBuildingCenter(building);
+    // Prefer tiles on the south/east side of the TC first for clean visibility
+    perimeter.sort((a, b) => {
+      const da = Math.hypot(a.tx + 0.5 - (center.x + 2), a.ty + 0.5 - (center.y + 2));
+      const db = Math.hypot(b.tx + 0.5 - (center.x + 2), b.ty + 0.5 - (center.y + 2));
+      return da - db;
+    });
+
+    for (let i = 0; i < count && i < perimeter.length; i += 1) {
+      const tile = perimeter[i]!;
+      this.spawnUnit(building.playerId, 'villager', tile.tx + 0.5, tile.ty + 0.5);
+    }
   }
 
   private processCommands(): void {
@@ -99,8 +395,13 @@ export class GameWorld {
         case 'stop':
           this.handleStopCommand(cmd.playerId, cmd.unitIds);
           break;
+        case 'gather':
+          this.handleGatherCommand(cmd.playerId, cmd.unitIds, cmd.resourceId);
+          break;
+        case 'dropoff':
+          this.handleDropoffCommand(cmd.playerId, cmd.unitIds, cmd.buildingId);
+          break;
         default:
-          // Other Command types (gather, build, attack, etc.) are implemented in Stages 3-7.
           break;
       }
     }
@@ -120,11 +421,11 @@ export class GameWorld {
     return owned;
   }
 
-  private collectOccupiedIdleTiles(excludeIds: ReadonlySet<number>): Set<number> {
+  private collectOccupiedStationaryTiles(excludeIds: ReadonlySet<number>): Set<number> {
     const occupied = new Set<number>();
     const width = this.map.width;
     for (const u of this.units) {
-      if (excludeIds.has(u.id) || u.state !== 'idle') {
+      if (excludeIds.has(u.id) || isWalkingState(u.state)) {
         continue;
       }
       const tx = Math.floor(u.x);
@@ -134,6 +435,15 @@ export class GameWorld {
       }
     }
     return occupied;
+  }
+
+  private clearGatherIntent(unit: Unit): void {
+    unit.targetResourceId = null;
+    unit.targetDropoffId = null;
+    unit.resumeGatherAfterDropoff = false;
+    unit.gatherProgress = 0;
+    unit.waitPollTicks = 0;
+    // IMPORTANT: Keep carryType and carryAmount intact when interrupted by move/stop!
   }
 
   private handleMoveCommand(
@@ -151,7 +461,7 @@ export class GameWorld {
     }
 
     const commandedIds = new Set(owned.map((u) => u.id));
-    const occupiedIdleTiles = this.collectOccupiedIdleTiles(commandedIds);
+    const occupiedIdleTiles = this.collectOccupiedStationaryTiles(commandedIds);
 
     let sumX = 0;
     let sumY = 0;
@@ -172,7 +482,6 @@ export class GameWorld {
       return;
     }
 
-    // Sort units closest-to-target first so leading units claim the deepest destination slots
     const sortedUnits = [...owned].sort((a, b) => {
       const da = (a.x - target.x) ** 2 + (a.y - target.y) ** 2;
       const db = (b.x - target.x) ** 2 + (b.y - target.y) ** 2;
@@ -183,40 +492,569 @@ export class GameWorld {
     for (let i = 0; i < sortedUnits.length; i += 1) {
       const unit = sortedUnits[i]!;
       const slot = slots[Math.min(i, slots.length - 1)]!;
-      this.assignUnitPath(unit, slot, true);
+      this.clearGatherIntent(unit);
+      this.assignUnitPath(unit, slot, 'moving', true);
     }
   }
 
   private handleStopCommand(playerId: PlayerId, unitIds: readonly number[]): void {
     const owned = this.collectOwnedUnits(playerId, unitIds);
     for (const unit of owned) {
+      this.clearGatherIntent(unit);
       this.stopUnit(unit);
     }
   }
 
-  private assignUnitPath(unit: Unit, slot: GridPos, resetRepathCounter: boolean): void {
-    const distToSlot = Math.hypot(slot.x - unit.x, slot.y - unit.y);
-    if (distToSlot <= MOVEMENT_CONFIG.finalArrivalDist) {
+  private handleGatherCommand(
+    playerId: PlayerId,
+    unitIds: readonly number[],
+    resourceId: number
+  ): void {
+    const node = this.resourceById.get(resourceId);
+    if (!node || node.remaining <= 0) {
+      return;
+    }
+
+    const owned = this.collectOwnedUnits(playerId, unitIds);
+    const villagers = owned.filter((u) => u.type === 'villager');
+    if (villagers.length === 0) {
+      return;
+    }
+
+    // Sort closest villagers first so nearest ones claim immediate adjacent slots
+    const nodeCenter: GridPos = { x: node.tx + 0.5, y: node.ty + 0.5 };
+    villagers.sort((a, b) => {
+      const da = (a.x - nodeCenter.x) ** 2 + (a.y - nodeCenter.y) ** 2;
+      const db = (b.x - nodeCenter.x) ** 2 + (b.y - nodeCenter.y) ** 2;
+      if (da !== db) return da - db;
+      return a.id - b.id;
+    });
+
+    const claimedTiles = this.collectResourceOccupiedTiles(node.id, new Set(villagers.map((v) => v.id)));
+
+    for (const unit of villagers) {
+      unit.targetResourceId = node.id;
+      unit.lastResourceType = node.type;
+      unit.lastResourcePos = nodeCenter;
+      unit.targetDropoffId = null;
+      unit.resumeGatherAfterDropoff = true;
+      unit.waitPollTicks = 0;
+
+      // AoE2 style: Do NOT discard old cargo on command; only discard upon first harvest tick of a new type.
+      // If already carrying full load of the SAME resource type, drop it off immediately!
+      const cap = RESOURCE_STATS[node.type].carryCapacity;
+      if (unit.carryType === node.type && unit.carryAmount >= cap) {
+        this.startReturningResource(unit, true);
+        continue;
+      }
+
+      const assignedTile = this.assignGatherApproach(unit, node, claimedTiles);
+      if (assignedTile) {
+        claimedTiles.add(assignedTile.ty * this.map.width + assignedTile.tx);
+      }
+    }
+  }
+
+  private handleDropoffCommand(
+    playerId: PlayerId,
+    unitIds: readonly number[],
+    buildingId: number
+  ): void {
+    const building = this.buildingById.get(buildingId);
+    if (!building || building.playerId !== playerId || !building.isDropoff) {
+      return;
+    }
+
+    const owned = this.collectOwnedUnits(playerId, unitIds);
+    const carriers = owned.filter((u) => u.type === 'villager' && u.carryAmount > 0);
+    for (const unit of carriers) {
+      unit.targetResourceId = null;
+      // Manual right-click on Town Center drops off and becomes idle (does not auto-resume)
+      this.startReturningToSpecificBuilding(unit, building, false);
+    }
+  }
+
+  private collectResourceOccupiedTiles(
+    resourceId: number,
+    excludeIds: ReadonlySet<number>
+  ): Set<number> {
+    const occupied = new Set<number>();
+    const width = this.map.width;
+    for (const u of this.units) {
+      if (excludeIds.has(u.id)) continue;
+      if (u.state === 'gathering' && u.targetResourceId === resourceId) {
+        occupied.add(Math.floor(u.y) * width + Math.floor(u.x));
+      } else if (u.state === 'moving_to_resource' && u.targetResourceId === resourceId && u.goal) {
+        occupied.add(Math.floor(u.goal.y) * width + Math.floor(u.goal.x));
+      }
+    }
+    return occupied;
+  }
+
+  /**
+   * Routes a villager to an adjacent passable tile around `node`.
+   * If all adjacent tiles are currently occupied by other gatherers, routes to a nearby
+   * waiting tile outside the gatherers so the villager queues calmly until a slot opens.
+   */
+  private assignGatherApproach(
+    unit: Unit,
+    node: ResourceNode,
+    claimedTiles?: ReadonlySet<number>
+  ): TilePos | null {
+    // Already within harvesting reach of the node
+    if (
+      distanceToResourceAABB(unit.x, unit.y, node) <=
+      unit.radius + RESOURCE_GATHER_CONFIG.gatherReachPadding
+    ) {
+      unit.state = 'gathering';
+      unit.vx = 0;
+      unit.vy = 0;
+      unit.path = [];
+      unit.pathIndex = 0;
+      unit.goal = null;
+      unit.noProgressTicks = 0;
+      unit.repathAttempts = 0;
+      return { tx: Math.floor(unit.x), ty: Math.floor(unit.y) };
+    }
+
+    const adjTiles = getResourceAdjacentPassableTiles(this.map, node);
+    if (adjTiles.length === 0) {
+      // Node is completely sealed off by impassable terrain/trees; fall back to nearest reachable same-type
+      this.tryRedirectToNearestSameType(unit, node.type, { x: node.tx + 0.5, y: node.ty + 0.5 }, node.id);
+      return null;
+    }
+
+    const occupied =
+      claimedTiles ?? this.collectResourceOccupiedTiles(node.id, new Set([unit.id]));
+
+    const freeAdj: TilePos[] = [];
+    const busyAdj: TilePos[] = [];
+    for (const tile of adjTiles) {
+      if (occupied.has(tile.ty * this.map.width + tile.tx)) {
+        busyAdj.push(tile);
+      } else {
+        freeAdj.push(tile);
+      }
+    }
+
+    const sortByUnitDist = (tiles: TilePos[]): void => {
+      tiles.sort((a, b) => {
+        const da = (a.tx + 0.5 - unit.x) ** 2 + (a.ty + 0.5 - unit.y) ** 2;
+        const db = (b.tx + 0.5 - unit.x) ** 2 + (b.ty + 0.5 - unit.y) ** 2;
+        return da - db;
+      });
+    };
+
+    sortByUnitDist(freeAdj);
+    sortByUnitDist(busyAdj);
+
+    // 1. Try claiming an unoccupied adjacent tile first (offset 0.15 tiles snug toward node edge)
+    for (const tile of freeAdj) {
+      const ox = Math.sign(node.tx - tile.tx) * 0.15;
+      const oy = Math.sign(node.ty - tile.ty) * 0.15;
+      const goal: GridPos = { x: tile.tx + 0.5 + ox, y: tile.ty + 0.5 + oy };
+      if (this.assignUnitPath(unit, goal, 'moving_to_resource', true)) {
+        return tile;
+      }
+    }
+
+    // 2. All adjacent slots are busy: walk to the nearest unoccupied tile around the node to wait in queue
+    const stationaryOccupied = this.collectOccupiedStationaryTiles(new Set([unit.id]));
+    const waitSlots = computeFormationTargets(
+      this.map,
+      { x: node.tx + 0.5, y: node.ty + 0.5 },
+      1,
+      { x: unit.x, y: unit.y },
+      stationaryOccupied
+    );
+    const waitGoal = waitSlots[0];
+    if (waitGoal) {
+      const distWait = Math.hypot(waitGoal.x - unit.x, waitGoal.y - unit.y);
+      if (distWait <= MOVEMENT_CONFIG.finalArrivalDist + 0.25) {
+        this.enterWaitingForResource(unit);
+        return null;
+      }
+      if (this.assignUnitPath(unit, waitGoal, 'moving_to_resource', true)) {
+        return null;
+      }
+    }
+
+    // Fallback: if node has reachable busy adjacent tile, wait right here cleanly
+    if (busyAdj.length > 0) {
+      this.enterWaitingForResource(unit);
+      return null;
+    }
+
+    this.stopUnit(unit);
+    return null;
+  }
+
+  private enterWaitingForResource(unit: Unit): void {
+    unit.state = 'waiting_for_resource';
+    unit.vx = 0;
+    unit.vy = 0;
+    unit.path = [];
+    unit.pathIndex = 0;
+    unit.goal = null;
+    unit.noProgressTicks = 0;
+    unit.repathAttempts = 0;
+    unit.waitPollTicks = 0;
+  }
+
+  private findNearestDropoffBuilding(playerId: PlayerId, x: number, y: number): Building | null {
+    let best: Building | null = null;
+    let bestDistSq = Infinity;
+    for (const b of this.buildings) {
+      if (b.playerId !== playerId || !b.isDropoff) continue;
+      const center = getBuildingCenter(b);
+      const distSq = (center.x - x) ** 2 + (center.y - y) ** 2;
+      if (distSq < bestDistSq) {
+        bestDistSq = distSq;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  private startReturningResource(unit: Unit, resumeGatherAfterDropoff: boolean): void {
+    const dropoff = this.findNearestDropoffBuilding(unit.playerId, unit.x, unit.y);
+    if (!dropoff) {
+      this.clearGatherIntent(unit);
+      this.stopUnit(unit);
+      return;
+    }
+    this.startReturningToSpecificBuilding(unit, dropoff, resumeGatherAfterDropoff);
+  }
+
+  private startReturningToSpecificBuilding(
+    unit: Unit,
+    building: Building,
+    resumeGatherAfterDropoff: boolean
+  ): void {
+    unit.targetDropoffId = building.id;
+    unit.resumeGatherAfterDropoff = resumeGatherAfterDropoff;
+    unit.gatherProgress = 0;
+
+    if (
+      distanceToBuildingAABB(unit.x, unit.y, building) <=
+      unit.radius + RESOURCE_GATHER_CONFIG.dropoffReachPadding
+    ) {
+      this.completeDropoff(unit);
+      return;
+    }
+
+    const perimeter = getBuildingPerimeterTiles(this.map, building);
+    if (perimeter.length === 0) {
+      this.clearGatherIntent(unit);
       this.stopUnit(unit);
       return;
     }
 
-    const path = findPath(this.map, { x: unit.x, y: unit.y }, slot);
-    if (path.length === 0) {
+    const occupied = this.collectOccupiedStationaryTiles(new Set([unit.id]));
+    perimeter.sort((a, b) => {
+      const aOcc = occupied.has(a.ty * this.map.width + a.tx) ? 1 : 0;
+      const bOcc = occupied.has(b.ty * this.map.width + b.tx) ? 1 : 0;
+      if (aOcc !== bOcc) return aOcc - bOcc;
+      const da = (a.tx + 0.5 - unit.x) ** 2 + (a.ty + 0.5 - unit.y) ** 2;
+      const db = (b.tx + 0.5 - unit.x) ** 2 + (b.ty + 0.5 - unit.y) ** 2;
+      return da - db;
+    });
+
+    for (const tile of perimeter) {
+      const goal: GridPos = { x: tile.tx + 0.5, y: tile.ty + 0.5 };
+      if (this.assignUnitPath(unit, goal, 'returning_resource', true)) {
+        return;
+      }
+    }
+
+    this.clearGatherIntent(unit);
+    this.stopUnit(unit);
+  }
+
+  private completeDropoff(unit: Unit): void {
+    if (unit.carryType !== null && unit.carryAmount > 0) {
+      this.playerResources[unit.playerId][unit.carryType] += unit.carryAmount;
+      unit.carryAmount = 0;
+      unit.carryType = null;
+    }
+    unit.gatherProgress = 0;
+    unit.targetDropoffId = null;
+
+    if (!unit.resumeGatherAfterDropoff) {
+      this.clearGatherIntent(unit);
       this.stopUnit(unit);
       return;
+    }
+
+    // Resume gathering previous node if still alive, else search nearest same-type node
+    if (unit.targetResourceId !== null) {
+      const node = this.resourceById.get(unit.targetResourceId);
+      if (node && node.remaining > 0) {
+        this.assignGatherApproach(unit, node);
+        return;
+      }
+    }
+
+    if (unit.lastResourceType !== null && unit.lastResourcePos !== null) {
+      this.tryRedirectToNearestSameType(unit, unit.lastResourceType, unit.lastResourcePos);
+      return;
+    }
+
+    this.clearGatherIntent(unit);
+    this.stopUnit(unit);
+  }
+
+  private depleteResourceNode(node: ResourceNode): void {
+    const idx = this.resources.indexOf(node);
+    if (idx !== -1) {
+      this.resources.splice(idx, 1);
+    }
+    this.resourceById.delete(node.id);
+    this.resourceByTile.delete(node.ty * this.map.width + node.tx);
+    this.map.setTileBlocked(node.tx, node.ty, false);
+  }
+
+  private handleNodeDepletedForUnit(unit: Unit): void {
+    unit.targetResourceId = null;
+    unit.gatherProgress = 0;
+
+    // Per agreed design: if carrying partial cargo (> 0), return it to Town Center first,
+    // then automatically search for the nearest same-type node after drop-off!
+    if (unit.carryAmount > 0) {
+      this.startReturningResource(unit, true);
+      return;
+    }
+
+    if (unit.lastResourceType !== null && unit.lastResourcePos !== null) {
+      this.tryRedirectToNearestSameType(unit, unit.lastResourceType, unit.lastResourcePos);
+      return;
+    }
+
+    this.clearGatherIntent(unit);
+    this.stopUnit(unit);
+  }
+
+  private tryRedirectToNearestSameType(
+    unit: Unit,
+    type: ResourceType,
+    fromPos: GridPos,
+    excludeResourceId?: number
+  ): boolean {
+    const maxRadius = RESOURCE_GATHER_CONFIG.autoSearchRadius;
+    const maxRadiusSq = maxRadius * maxRadius;
+
+    const candidates: { readonly node: ResourceNode; readonly distSq: number }[] = [];
+    for (const node of this.resources) {
+      if (node.type !== type || node.remaining <= 0) continue;
+      if (excludeResourceId !== undefined && node.id === excludeResourceId) continue;
+      const distSq = (node.tx + 0.5 - fromPos.x) ** 2 + (node.ty + 0.5 - fromPos.y) ** 2;
+      if (distSq > maxRadiusSq) continue;
+      if (getResourceAdjacentPassableTiles(this.map, node).length === 0) continue;
+      candidates.push({ node, distSq });
+    }
+
+    candidates.sort((a, b) => a.distSq - b.distSq);
+
+    for (const { node } of candidates) {
+      const adj = getResourceAdjacentPassableTiles(this.map, node);
+      const sampleAdj = adj[0]!;
+      const testPath = findPath(
+        this.map,
+        { x: unit.x, y: unit.y },
+        { x: sampleAdj.tx + 0.5, y: sampleAdj.ty + 0.5 }
+      );
+      if (testPath.length > 0) {
+        unit.targetResourceId = node.id;
+        unit.lastResourceType = node.type;
+        unit.lastResourcePos = { x: node.tx + 0.5, y: node.ty + 0.5 };
+        unit.resumeGatherAfterDropoff = true;
+        this.assignGatherApproach(unit, node);
+        return true;
+      }
+    }
+
+    // No reachable same-type resource left in search radius
+    if (unit.carryAmount > 0) {
+      this.startReturningResource(unit, false);
+      return false;
+    }
+
+    this.clearGatherIntent(unit);
+    this.stopUnit(unit);
+    return false;
+  }
+
+  private updateEconomyStates(dtSec: number): void {
+    for (const unit of this.units) {
+      if (unit.type !== 'villager') {
+        continue;
+      }
+
+      if (unit.state === 'moving_to_resource') {
+        const node =
+          unit.targetResourceId !== null ? this.resourceById.get(unit.targetResourceId) : undefined;
+        if (!node || node.remaining <= 0) {
+          this.handleNodeDepletedForUnit(unit);
+          continue;
+        }
+        if (
+          distanceToResourceAABB(unit.x, unit.y, node) <=
+          unit.radius + RESOURCE_GATHER_CONFIG.gatherReachPadding
+        ) {
+          unit.state = 'gathering';
+          unit.vx = 0;
+          unit.vy = 0;
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.goal = null;
+          unit.noProgressTicks = 0;
+          unit.repathAttempts = 0;
+        }
+        continue;
+      }
+
+      if (unit.state === 'waiting_for_resource') {
+        const node =
+          unit.targetResourceId !== null ? this.resourceById.get(unit.targetResourceId) : undefined;
+        if (!node || node.remaining <= 0) {
+          this.handleNodeDepletedForUnit(unit);
+          continue;
+        }
+        unit.waitPollTicks += 1;
+        if (unit.waitPollTicks >= RESOURCE_GATHER_CONFIG.waitSlotPollTicks) {
+          unit.waitPollTicks = 0;
+          const adjTiles = getResourceAdjacentPassableTiles(this.map, node);
+          if (adjTiles.length === 0) {
+            this.tryRedirectToNearestSameType(
+              unit,
+              node.type,
+              { x: node.tx + 0.5, y: node.ty + 0.5 },
+              node.id
+            );
+            continue;
+          }
+          const occupied = this.collectResourceOccupiedTiles(node.id, new Set([unit.id]));
+          const freeTile = adjTiles.find(
+            (tile) => !occupied.has(tile.ty * this.map.width + tile.tx)
+          );
+          if (freeTile) {
+            this.assignGatherApproach(unit, node, occupied);
+          }
+        }
+        continue;
+      }
+
+      if (unit.state === 'gathering') {
+        const node =
+          unit.targetResourceId !== null ? this.resourceById.get(unit.targetResourceId) : undefined;
+        if (!node || node.remaining <= 0) {
+          this.handleNodeDepletedForUnit(unit);
+          continue;
+        }
+
+        // AoE2 rule: discard old cargo ONLY when starting the first harvest tick on a different resource type
+        if (unit.carryType !== null && unit.carryType !== node.type) {
+          if (unit.carryAmount > 0) {
+            this.discardedResources[unit.carryType] += unit.carryAmount;
+            unit.carryAmount = 0;
+          }
+          unit.carryType = node.type;
+          unit.gatherProgress = 0;
+        } else if (unit.carryType === null) {
+          unit.carryType = node.type;
+        }
+
+        const stats = RESOURCE_STATS[node.type];
+        unit.gatherProgress += stats.gatherRate * dtSec;
+
+        if (unit.gatherProgress >= 1) {
+          const room = stats.carryCapacity - unit.carryAmount;
+          const whole = Math.floor(unit.gatherProgress);
+          const taken = Math.min(whole, room, node.remaining);
+          if (taken > 0) {
+            node.remaining -= taken;
+            unit.carryAmount += taken;
+            unit.gatherProgress -= taken;
+          }
+
+          if (node.remaining <= 0) {
+            node.remaining = 0;
+            this.depleteResourceNode(node);
+            this.handleNodeDepletedForUnit(unit);
+            continue;
+          }
+
+          if (unit.carryAmount >= stats.carryCapacity) {
+            unit.gatherProgress = 0;
+            this.startReturningResource(unit, true);
+          }
+        }
+        continue;
+      }
+
+      if (unit.state === 'returning_resource') {
+        let building =
+          unit.targetDropoffId !== null ? this.buildingById.get(unit.targetDropoffId) : undefined;
+        if (!building) {
+          building = this.findNearestDropoffBuilding(unit.playerId, unit.x, unit.y) ?? undefined;
+          if (!building) {
+            this.clearGatherIntent(unit);
+            this.stopUnit(unit);
+            continue;
+          }
+          unit.targetDropoffId = building.id;
+        }
+
+        if (
+          distanceToBuildingAABB(unit.x, unit.y, building) <=
+          unit.radius + RESOURCE_GATHER_CONFIG.dropoffReachPadding
+        ) {
+          this.completeDropoff(unit);
+        }
+      }
+    }
+  }
+
+  private assignUnitPath(
+    unit: Unit,
+    slot: GridPos,
+    targetState: 'moving' | 'moving_to_resource' | 'returning_resource',
+    resetRepathCounter: boolean
+  ): boolean {
+    const distToSlot = Math.hypot(slot.x - unit.x, slot.y - unit.y);
+    if (distToSlot <= MOVEMENT_CONFIG.finalArrivalDist) {
+      if (targetState === 'moving') {
+        this.stopUnit(unit);
+      } else {
+        unit.state = targetState;
+        unit.path = [slot];
+        unit.pathIndex = 0;
+        unit.goal = slot;
+        unit.noProgressTicks = 0;
+        unit.bestDistToWaypoint = distToSlot;
+      }
+      return true;
+    }
+
+    const path = findPath(this.map, { x: unit.x, y: unit.y }, slot);
+    if (path.length === 0) {
+      if (targetState === 'moving') {
+        this.stopUnit(unit);
+      }
+      return false;
     }
 
     unit.path = path;
     unit.pathIndex = 0;
     unit.goal = path[path.length - 1]!;
-    unit.state = 'moving';
+    unit.state = targetState;
     unit.noProgressTicks = 0;
     if (resetRepathCounter) {
       unit.repathAttempts = 0;
     }
     const firstWp = path[0]!;
     unit.bestDistToWaypoint = Math.hypot(firstWp.x - unit.x, firstWp.y - unit.y);
+    return true;
   }
 
   private stopUnit(unit: Unit): void {
@@ -237,19 +1075,18 @@ export class GameWorld {
       return;
     }
 
-    // 1. Compute desired path velocity for every moving unit
+    // 1. Compute desired path velocity for every walking unit
     const stepDx = new Float64Array(count);
     const stepDy = new Float64Array(count);
 
     for (let i = 0; i < count; i += 1) {
       const unit = this.units[i]!;
-      if (unit.state !== 'moving' || unit.path.length === 0) {
+      if (!isWalkingState(unit.state) || unit.path.length === 0) {
         unit.vx = 0;
         unit.vy = 0;
         continue;
       }
 
-      // Advance waypoints cleanly if reached or bypassed with clear LOS
       while (unit.pathIndex < unit.path.length - 1) {
         const wp = unit.path[unit.pathIndex]!;
         const distWp = Math.hypot(wp.x - unit.x, wp.y - unit.y);
@@ -284,7 +1121,13 @@ export class GameWorld {
 
       const isFinal = unit.pathIndex === unit.path.length - 1;
       if (isFinal && dist <= MOVEMENT_CONFIG.finalArrivalDist) {
-        this.stopUnit(unit);
+        if (unit.state === 'moving') {
+          this.stopUnit(unit);
+        } else if (unit.state === 'moving_to_resource') {
+          this.handleGatherApproachArrival(unit);
+        } else if (unit.state === 'returning_resource') {
+          this.handleDropoffApproachArrival(unit);
+        }
         continue;
       }
 
@@ -302,7 +1145,7 @@ export class GameWorld {
       }
     }
 
-    // 2. Spatial-hash circle separation (prevents overlap without causing idle jitter)
+    // 2. Spatial-hash circle separation
     const sepX = new Float64Array(count);
     const sepY = new Float64Array(count);
     const blockedByIdleOrStalled = new Uint8Array(count);
@@ -332,6 +1175,7 @@ export class GameWorld {
 
     for (let i = 0; i < count; i += 1) {
       const a = this.units[i]!;
+      const aWalk = isWalkingState(a.state);
       const cx = Math.floor(a.x / cellSize);
       const cy = Math.floor(a.y / cellSize);
 
@@ -343,21 +1187,21 @@ export class GameWorld {
           for (const j of bucket) {
             if (j <= i) continue;
             const b = this.units[j]!;
+            const bWalk = isWalkingState(b.state);
 
             const dx = b.x - a.x;
             const dy = b.y - a.y;
             const dist = Math.hypot(dx, dy);
 
             const touchDist = a.radius + b.radius;
-            const bothIdle = a.state === 'idle' && b.state === 'idle';
-            const minDist = bothIdle ? touchDist : touchDist + movingPad;
+            const bothStationary = !aWalk && !bWalk;
+            const minDist = bothStationary ? touchDist : touchDist + movingPad;
 
             if (dist >= minDist) {
               continue;
             }
 
-            // Two idle units already cleanly non-overlapping: zero force -> zero jitter!
-            if (bothIdle && dist >= touchDist - 1e-4) {
+            if (bothStationary && dist >= touchDist - 1e-4) {
               continue;
             }
 
@@ -378,7 +1222,7 @@ export class GameWorld {
             let weightA = 0.5;
             let weightB = 0.5;
 
-            if (a.state === 'moving' && b.state === 'idle') {
+            if (aWalk && !bWalk) {
               const aFwd = stepDx[i]! * nx + stepDy[i]! * ny;
               if (aFwd > 0) {
                 blockedByIdleOrStalled[i] = 1;
@@ -390,7 +1234,7 @@ export class GameWorld {
                 weightA = 1.0;
                 weightB = 0.0;
               }
-            } else if (a.state === 'idle' && b.state === 'moving') {
+            } else if (!aWalk && bWalk) {
               const bFwd = stepDx[j]! * -nx + stepDy[j]! * -ny;
               if (bFwd > 0) {
                 blockedByIdleOrStalled[j] = 1;
@@ -402,7 +1246,7 @@ export class GameWorld {
                 weightA = 0.0;
                 weightB = 1.0;
               }
-            } else if (a.state === 'moving' && b.state === 'moving') {
+            } else if (aWalk && bWalk) {
               const aFwd = stepDx[i]! * nx + stepDy[i]! * ny;
               const bFwd = stepDx[j]! * -nx + stepDy[j]! * -ny;
               if (aFwd > 0) {
@@ -426,8 +1270,7 @@ export class GameWorld {
             sepX[j] = sepX[j]! + nx * push * weightB;
             sepY[j] = sepY[j]! + ny * push * weightB;
 
-            // Subtle deterministic perpendicular slide for moving pairs to break head-on symmetry
-            if (a.state === 'moving' && b.state === 'moving') {
+            if (aWalk && bWalk) {
               const tx = -ny;
               const ty = nx;
               const slide = push * 0.12;
@@ -454,7 +1297,7 @@ export class GameWorld {
       if (totalDx !== 0 || totalDy !== 0) {
         let clampedDx = totalDx;
         let clampedDy = totalDy;
-        if (unit.state === 'moving') {
+        if (isWalkingState(unit.state)) {
           const maxStep = unit.speed * dtSec * 1.45 + maxPush;
           const mag = Math.hypot(clampedDx, clampedDy);
           if (mag > maxStep) {
@@ -467,8 +1310,15 @@ export class GameWorld {
         unit.y = clampFloat(unit.y + clampedDy, pad, maxY);
         this.resolveTerrainCollisions(unit);
       }
+    }
 
-      if (unit.state !== 'moving' || !unit.goal || unit.path.length === 0) {
+    // 3b. Hard overlap projection ensures dense crowds around resources never squeeze below r_a + r_b
+    this.resolveUnitOverlaps();
+
+    // 4. Update monotonic stuck/settle/arrival state after final resolved positions
+    for (let i = 0; i < count; i += 1) {
+      const unit = this.units[i]!;
+      if (!isWalkingState(unit.state) || !unit.goal || unit.path.length === 0) {
         continue;
       }
 
@@ -477,11 +1327,16 @@ export class GameWorld {
       const distGoal = Math.hypot(unit.goal.x - unit.x, unit.goal.y - unit.y);
 
       if (unit.pathIndex === unit.path.length - 1 && distGoal <= MOVEMENT_CONFIG.finalArrivalDist) {
-        this.stopUnit(unit);
+        if (unit.state === 'moving') {
+          this.stopUnit(unit);
+        } else if (unit.state === 'moving_to_resource') {
+          this.handleGatherApproachArrival(unit);
+        } else if (unit.state === 'returning_resource') {
+          this.handleDropoffApproachArrival(unit);
+        }
         continue;
       }
 
-      // Monotonic progress tracking prevents back-and-forth bouncing from resetting noProgressTicks
       if (unit.bestDistToWaypoint - newDistWp >= MOVEMENT_CONFIG.netProgressEpsilon) {
         unit.bestDistToWaypoint = newDistWp;
         unit.noProgressTicks = 0;
@@ -489,42 +1344,17 @@ export class GameWorld {
         unit.noProgressTicks += 1;
       }
 
-      // Blocked by an idle or stalled crowd (works even when 2+ tiles away from goal)
+      // Blocked by stationary/stalled allies
       if (
         blockedByIdleOrStalled[i] === 1 &&
         behindAdvancingAlly[i] === 0 &&
         unit.noProgressTicks >= MOVEMENT_CONFIG.idleBlockSettleTicks
       ) {
-        if (
-          distGoal > MOVEMENT_CONFIG.crowdSettleRadius &&
-          unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts
-        ) {
-          // Try re-slotting once to a nearby unoccupied tile around goal
-          const occupied = this.collectOccupiedIdleTiles(new Set([unit.id]));
-          const altSlots = computeFormationTargets(
-            this.map,
-            unit.goal,
-            1,
-            { x: unit.x, y: unit.y },
-            occupied
-          );
-          const altGoal = altSlots[0];
-          unit.repathAttempts += 1;
-          if (
-            altGoal &&
-            Math.hypot(altGoal.x - unit.goal.x, altGoal.y - unit.goal.y) > 0.4
-          ) {
-            this.assignUnitPath(unit, altGoal, false);
-          } else {
-            this.stopUnit(unit);
-          }
-        } else {
-          this.stopUnit(unit);
-        }
+        this.handleBlockedWalkingUnit(unit, distGoal);
         continue;
       }
 
-      // General stuck handling (with patient queuing behind advancing allies in 1-tile gaps)
+      // General stuck handling
       if (unit.noProgressTicks >= MOVEMENT_CONFIG.stuckRepathTicks) {
         if (
           behindAdvancingAlly[i] === 1 &&
@@ -533,20 +1363,274 @@ export class GameWorld {
           continue;
         }
 
-        if (unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
-          unit.repathAttempts += 1;
-          this.assignUnitPath(unit, unit.goal, false);
-        } else {
-          this.stopUnit(unit);
-        }
+        this.handleStuckWalkingUnit(unit);
       }
     }
   }
 
-  /**
-   * Pushes a unit's collision circle smoothly out of any adjacent impassable tile AABB
-   * so units slide around obstacle corners cleanly (essential for 1-tile chokepoints).
-   */
+  private resolveUnitOverlaps(): void {
+    const count = this.units.length;
+    if (count < 2) {
+      return;
+    }
+
+    const pad = MOVEMENT_CONFIG.mapEdgePadding;
+    const maxX = this.map.width - pad;
+    const maxY = this.map.height - pad;
+    const cellSize = MOVEMENT_CONFIG.spatialCellSize;
+    const gridCols = Math.ceil(this.map.width / cellSize) + 1;
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      const grid = new Map<number, number[]>();
+      for (let i = 0; i < count; i += 1) {
+        const u = this.units[i]!;
+        const key = Math.floor(u.y / cellSize) * gridCols + Math.floor(u.x / cellSize);
+        let bucket = grid.get(key);
+        if (!bucket) {
+          bucket = [];
+          grid.set(key, bucket);
+        }
+        bucket.push(i);
+      }
+
+      let anyResolved = false;
+
+      for (let i = 0; i < count; i += 1) {
+        const a = this.units[i]!;
+        const cx = Math.floor(a.x / cellSize);
+        const cy = Math.floor(a.y / cellSize);
+
+        for (let oy = -1; oy <= 1; oy += 1) {
+          for (let ox = -1; ox <= 1; ox += 1) {
+            const bucket = grid.get((cy + oy) * gridCols + (cx + ox));
+            if (!bucket) continue;
+
+            for (const j of bucket) {
+              if (j <= i) continue;
+              const b = this.units[j]!;
+              const dx = b.x - a.x;
+              const dy = b.y - a.y;
+              const dist = Math.hypot(dx, dy);
+              const minDist = a.radius + b.radius;
+
+              if (dist >= minDist - 1e-4) {
+                continue;
+              }
+
+              anyResolved = true;
+              let nx: number;
+              let ny: number;
+              if (dist > 1e-5) {
+                nx = dx / dist;
+                ny = dy / dist;
+              } else {
+                const angle = ((a.id * 2654435761 + b.id * 40503) % 360) * (Math.PI / 180);
+                nx = Math.cos(angle);
+                ny = Math.sin(angle);
+              }
+
+              const overlap = minDist - dist;
+              const aWalk = isWalkingState(a.state);
+              const bWalk = isWalkingState(b.state);
+              let wA = 0.5;
+              let wB = 0.5;
+              if (aWalk && !bWalk) {
+                wA = 0.85;
+                wB = 0.15;
+              } else if (!aWalk && bWalk) {
+                wA = 0.15;
+                wB = 0.85;
+              }
+
+              a.x = clampFloat(a.x - nx * overlap * wA, pad, maxX);
+              a.y = clampFloat(a.y - ny * overlap * wA, pad, maxY);
+              b.x = clampFloat(b.x + nx * overlap * wB, pad, maxX);
+              b.y = clampFloat(b.y + ny * overlap * wB, pad, maxY);
+
+              this.resolveTerrainCollisions(a);
+              this.resolveTerrainCollisions(b);
+            }
+          }
+        }
+      }
+
+      if (!anyResolved) {
+        break;
+      }
+    }
+  }
+
+  private handleGatherApproachArrival(unit: Unit): void {
+    const node =
+      unit.targetResourceId !== null ? this.resourceById.get(unit.targetResourceId) : undefined;
+    if (!node || node.remaining <= 0) {
+      this.handleNodeDepletedForUnit(unit);
+      return;
+    }
+
+    if (
+      distanceToResourceAABB(unit.x, unit.y, node) <=
+      unit.radius + RESOURCE_GATHER_CONFIG.gatherReachPadding
+    ) {
+      unit.state = 'gathering';
+      unit.vx = 0;
+      unit.vy = 0;
+      unit.path = [];
+      unit.pathIndex = 0;
+      unit.goal = null;
+      unit.noProgressTicks = 0;
+      unit.repathAttempts = 0;
+      return;
+    }
+
+    // Reached waiting position outside a crowded resource node -> wait calmly in queue
+    this.enterWaitingForResource(unit);
+  }
+
+  private handleDropoffApproachArrival(unit: Unit): void {
+    const building =
+      unit.targetDropoffId !== null ? this.buildingById.get(unit.targetDropoffId) : undefined;
+    if (!building) {
+      this.startReturningResource(unit, unit.resumeGatherAfterDropoff);
+      return;
+    }
+
+    if (
+      distanceToBuildingAABB(unit.x, unit.y, building) <=
+      unit.radius + RESOURCE_GATHER_CONFIG.dropoffReachPadding
+    ) {
+      this.completeDropoff(unit);
+      return;
+    }
+
+    // Try picking an open perimeter tile of the dropoff building
+    this.startReturningToSpecificBuilding(unit, building, unit.resumeGatherAfterDropoff);
+  }
+
+  private handleBlockedWalkingUnit(unit: Unit, distGoal: number): void {
+    if (unit.state === 'moving_to_resource') {
+      const node =
+        unit.targetResourceId !== null ? this.resourceById.get(unit.targetResourceId) : undefined;
+      if (!node || node.remaining <= 0) {
+        this.handleNodeDepletedForUnit(unit);
+        return;
+      }
+
+      if (
+        distanceToResourceAABB(unit.x, unit.y, node) <=
+        unit.radius + RESOURCE_GATHER_CONFIG.gatherReachPadding
+      ) {
+        unit.state = 'gathering';
+        unit.vx = 0;
+        unit.vy = 0;
+        unit.path = [];
+        unit.goal = null;
+        return;
+      }
+
+      // Check if an adjacent tile around the resource is still open
+      const adjTiles = getResourceAdjacentPassableTiles(this.map, node);
+      const occupied = this.collectResourceOccupiedTiles(node.id, new Set([unit.id]));
+      const hasOpenSlot = adjTiles.some(
+        (t) => !occupied.has(t.ty * this.map.width + t.tx)
+      );
+
+      if (hasOpenSlot && unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+        unit.repathAttempts += 1;
+        this.assignGatherApproach(unit, node, occupied);
+      } else {
+        // All slots around this node are occupied: wait calmly in queue per agreed design
+        this.enterWaitingForResource(unit);
+      }
+      return;
+    }
+
+    if (unit.state === 'returning_resource') {
+      const building =
+        unit.targetDropoffId !== null ? this.buildingById.get(unit.targetDropoffId) : undefined;
+      if (building) {
+        if (
+          distanceToBuildingAABB(unit.x, unit.y, building) <=
+          unit.radius + RESOURCE_GATHER_CONFIG.dropoffReachPadding
+        ) {
+          this.completeDropoff(unit);
+          return;
+        }
+        if (unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+          unit.repathAttempts += 1;
+          this.startReturningToSpecificBuilding(unit, building, unit.resumeGatherAfterDropoff);
+          return;
+        }
+      }
+      this.clearGatherIntent(unit);
+      this.stopUnit(unit);
+      return;
+    }
+
+    // Standard 'moving' command blocked by stationary crowd
+    if (
+      distGoal > MOVEMENT_CONFIG.crowdSettleRadius &&
+      unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts &&
+      unit.goal
+    ) {
+      const occupied = this.collectOccupiedStationaryTiles(new Set([unit.id]));
+      const altSlots = computeFormationTargets(
+        this.map,
+        unit.goal,
+        1,
+        { x: unit.x, y: unit.y },
+        occupied
+      );
+      const altGoal = altSlots[0];
+      unit.repathAttempts += 1;
+      if (altGoal && Math.hypot(altGoal.x - unit.goal.x, altGoal.y - unit.goal.y) > 0.4) {
+        this.assignUnitPath(unit, altGoal, 'moving', false);
+      } else {
+        this.stopUnit(unit);
+      }
+    } else {
+      this.stopUnit(unit);
+    }
+  }
+
+  private handleStuckWalkingUnit(unit: Unit): void {
+    if (unit.state === 'moving_to_resource') {
+      const node =
+        unit.targetResourceId !== null ? this.resourceById.get(unit.targetResourceId) : undefined;
+      if (!node || node.remaining <= 0) {
+        this.handleNodeDepletedForUnit(unit);
+        return;
+      }
+      if (unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+        unit.repathAttempts += 1;
+        this.assignGatherApproach(unit, node);
+      } else {
+        this.enterWaitingForResource(unit);
+      }
+      return;
+    }
+
+    if (unit.state === 'returning_resource') {
+      const building =
+        unit.targetDropoffId !== null ? this.buildingById.get(unit.targetDropoffId) : undefined;
+      if (building && unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+        unit.repathAttempts += 1;
+        this.startReturningToSpecificBuilding(unit, building, unit.resumeGatherAfterDropoff);
+      } else {
+        this.clearGatherIntent(unit);
+        this.stopUnit(unit);
+      }
+      return;
+    }
+
+    if (unit.goal && unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+      unit.repathAttempts += 1;
+      this.assignUnitPath(unit, unit.goal, 'moving', false);
+    } else {
+      this.stopUnit(unit);
+    }
+  }
+
   private resolveTerrainCollisions(unit: Unit): void {
     const r = unit.radius + 0.01;
     const pad = MOVEMENT_CONFIG.mapEdgePadding;

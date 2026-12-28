@@ -27,7 +27,12 @@ export interface SelectionControllerCallbacks {
   readonly onSelectionBoxChange: (box: SelectionBoxRect | null) => void;
   readonly onSelectTile: (tile: TilePos | null) => void;
   readonly onFocusWorldPos: (wx: number, wy: number) => void;
-  readonly onIssueMove: (unitIds: readonly number[], target: GridPos, worldPos: WorldPos) => void;
+  readonly onRightClickOrder: (
+    unitIds: readonly number[],
+    target: GridPos,
+    tile: TilePos | null,
+    worldPos: WorldPos
+  ) => void;
   readonly onIssueStop: (unitIds: readonly number[]) => void;
 }
 
@@ -120,7 +125,7 @@ export class SelectionController {
   private readonly onCanvasPointerDown = (event: PointerEvent): void => {
     const pt = this.getCanvasPoint(event.clientX, event.clientY);
 
-    // Right-click: issue move order for currently selected units
+    // Right-click: contextual order (gather resource, dropoff at TC, or move)
     if (event.button === 2) {
       if (this.selectedIds.size === 0) {
         return;
@@ -132,8 +137,14 @@ export class SelectionController {
         x: Math.max(0.5, Math.min(this.mapWidth - 0.5, grid.x)),
         y: Math.max(0.5, Math.min(this.mapHeight - 0.5, grid.y)),
       };
+      const tile = screenToTile(pt.sx, pt.sy, view, this.mapWidth, this.mapHeight, ISO_CONFIG);
       const markerWorld = gridToWorld(clampedGrid.x, clampedGrid.y, ISO_CONFIG);
-      this.callbacks.onIssueMove(Array.from(this.selectedIds), clampedGrid, markerWorld);
+      this.callbacks.onRightClickOrder(
+        Array.from(this.selectedIds),
+        clampedGrid,
+        tile,
+        markerWorld
+      );
       return;
     }
 
