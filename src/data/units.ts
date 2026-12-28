@@ -1,0 +1,103 @@
+import type { PlayerId } from '../core/types';
+
+export type UnitType = 'villager' | 'infantry' | 'archer' | 'cavalry';
+
+export interface ResourceCost {
+  readonly wood: number;
+  readonly food: number;
+  readonly gold: number;
+  readonly stone: number;
+}
+
+export interface UnitStats {
+  readonly type: UnitType;
+  readonly cost: ResourceCost;
+  readonly maxHp: number;
+  readonly attack: number;
+  readonly range: number;
+  /** Movement speed in grid tiles per second. */
+  readonly speed: number;
+  /** Collision radius in grid tiles (kept <= 0.32 so units pass cleanly through 1-tile gaps). */
+  readonly radius: number;
+  /** Visual height in screen/world pixels for Stage 2-7 geometric shapes. */
+  readonly visualHeight: number;
+  /** Visual width/radius in world pixels for Stage 2-7 geometric shapes. */
+  readonly visualRadius: number;
+}
+
+export const UNIT_STATS: Record<UnitType, UnitStats> = {
+  villager: {
+    type: 'villager',
+    cost: { wood: 0, food: 50, gold: 0, stone: 0 },
+    maxHp: 40,
+    attack: 3,
+    range: 1,
+    speed: 1.2,
+    radius: 0.26,
+    visualHeight: 16,
+    visualRadius: 7,
+  },
+  infantry: {
+    type: 'infantry',
+    cost: { wood: 0, food: 60, gold: 20, stone: 0 },
+    maxHp: 70,
+    attack: 8,
+    range: 1,
+    speed: 1.1,
+    radius: 0.28,
+    visualHeight: 19,
+    visualRadius: 8,
+  },
+  archer: {
+    type: 'archer',
+    cost: { wood: 40, food: 0, gold: 40, stone: 0 },
+    maxHp: 40,
+    attack: 6,
+    range: 5,
+    speed: 1.1,
+    radius: 0.26,
+    visualHeight: 18,
+    visualRadius: 7,
+  },
+  cavalry: {
+    type: 'cavalry',
+    cost: { wood: 0, food: 70, gold: 60, stone: 0 },
+    maxHp: 110,
+    attack: 10,
+    range: 1,
+    speed: 1.8,
+    radius: 0.32,
+    visualHeight: 22,
+    visualRadius: 10,
+  },
+};
+
+export interface PlayerVisualPalette {
+  readonly primary: number;
+  readonly secondary: number;
+  readonly outline: number;
+}
+
+export const PLAYER_COLORS: Record<PlayerId, PlayerVisualPalette> = {
+  0: {
+    primary: 0x2e86de,
+    secondary: 0x74b9ff,
+    outline: 0x0c2461,
+  },
+  1: {
+    primary: 0xd63031,
+    secondary: 0xff7675,
+    outline: 0x641e16,
+  },
+};
+
+/**
+ * Initial 20-unit sandbox army spawned near Player 0 base in Stage 2
+ * to directly verify the acceptance criterion (20 units navigating around obstacles).
+ */
+export const STAGE2_INITIAL_ARMY: readonly { readonly type: UnitType; readonly count: number }[] = [
+  { type: 'villager', count: 5 },
+  { type: 'infantry', count: 6 },
+  { type: 'archer', count: 5 },
+  { type: 'cavalry', count: 4 },
+];

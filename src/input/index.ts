@@ -4,3 +4,5 @@ export type {
   CameraControllerConfig,
   CameraSnapshot,
 } from './CameraController';
+export { SelectionController } from './SelectionController';
+export type { SelectionBoxRect, SelectionControllerCallbacks } from './SelectionController';

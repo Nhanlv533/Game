@@ -1,5 +1,10 @@
 export { FixedClock } from './clock';
+export { computeFormationTargets } from './formation';
 export { GameMap, generateMap } from './map';
 export type { MapGenOptions, TerrainType } from './map';
+export { findNearestPassableTile, findPath, hasClearLineOfSight } from './pathfinding';
 export { SeededRng } from './rng';
 export type { Command, GridPos, PlayerId, TilePos } from './types';
+export { createUnit } from './unit';
+export type { Unit, UnitState } from './unit';
+export { GameWorld } from './world';

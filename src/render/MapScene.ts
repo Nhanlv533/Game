@@ -1,7 +1,18 @@
 import Phaser from 'phaser';
-import { FixedClock, type GameMap, type TerrainType, type TilePos } from '../core';
+import {
+  FixedClock,
+  type GameWorld,
+  type TerrainType,
+  type TilePos,
+  type Unit,
+} from '../core';
 import { CAMERA_CONFIG, ISO_CONFIG, TERRAIN_VISUAL_CONFIG } from '../data/config';
-import { CameraController, type CameraSnapshot } from '../input/CameraController';
+import {
+  CameraController,
+  SelectionController,
+  type CameraSnapshot,
+  type SelectionBoxRect,
+} from '../input';
 import {
   getMapWorldBounds,
   getTileDiamondVertices,
@@ -9,6 +20,7 @@ import {
   tileCenterToWorld,
   type CameraView,
 } from './iso';
+import { UnitRenderer } from './UnitRenderer';
 
 export interface MapSceneCallbacks {
   readonly onHoverTile?: (
@@ -17,6 +29,8 @@ export interface MapSceneCallbacks {
     pointerInsideCanvas: boolean
   ) => void;
   readonly onSelectTile?: (tile: TilePos | null, terrain: TerrainType | null) => void;
+  readonly onSelectionChange?: (selectedUnits: readonly Unit[]) => void;
+  readonly onSelectionBoxChange?: (box: SelectionBoxRect | null) => void;
   readonly onCameraChange?: (snapshot: CameraSnapshot) => void;
 }
 
@@ -24,24 +38,27 @@ const LEFT_MAP_TEXTURE_KEY = 'iso-map-left';
 const RIGHT_MAP_TEXTURE_KEY = 'iso-map-right';
 
 export class MapScene extends Phaser.Scene {
-  private readonly gameMap: GameMap;
+  private readonly world: GameWorld;
   private readonly callbacks: MapSceneCallbacks;
   private readonly clock = new FixedClock();
 
   private cameraController!: CameraController;
+  private selectionController!: SelectionController;
   private overlayGraphics!: Phaser.GameObjects.Graphics;
+  private unitRenderer!: UnitRenderer;
   private hoveredTile: TilePos | null = null;
   private hoveredPointerInside = false;
   private selectedTile: TilePos | null = null;
   private overlayDirty = true;
 
-  constructor(gameMap: GameMap, callbacks: MapSceneCallbacks = {}) {
+  constructor(world: GameWorld, callbacks: MapSceneCallbacks = {}) {
     super({ key: 'MapScene' });
-    this.gameMap = gameMap;
+    this.world = world;
     this.callbacks = callbacks;
   }
 
   create(): void {
+    const gameMap = this.world.map;
     this.cameras.main.setBackgroundColor(TERRAIN_VISUAL_CONFIG.backgroundColor);
 
     this.bakeStaticMapTextures();
@@ -49,12 +66,10 @@ export class MapScene extends Phaser.Scene {
     this.overlayGraphics = this.add.graphics();
     this.overlayGraphics.setDepth(10);
 
-    const bounds = getMapWorldBounds(this.gameMap.width, this.gameMap.height, ISO_CONFIG);
-    const homeWorld = tileCenterToWorld(
-      this.gameMap.spawns[0].tx,
-      this.gameMap.spawns[0].ty,
-      ISO_CONFIG
-    );
+    this.unitRenderer = new UnitRenderer(this, 20);
+
+    const bounds = getMapWorldBounds(gameMap.width, gameMap.height, ISO_CONFIG);
+    const homeWorld = tileCenterToWorld(gameMap.spawns[0].tx, gameMap.spawns[0].ty, ISO_CONFIG);
 
     const initialView: CameraView = {
       centerX: homeWorld.wx,
@@ -69,8 +84,8 @@ export class MapScene extends Phaser.Scene {
       initialView,
       bounds,
       {
-        width: this.gameMap.width,
-        height: this.gameMap.height,
+        width: gameMap.width,
+        height: gameMap.height,
         homeCenterX: homeWorld.wx,
         homeCenterY: homeWorld.wy,
       },
@@ -87,15 +102,53 @@ export class MapScene extends Phaser.Scene {
             this.hoveredTile = tile;
             this.hoveredPointerInside = pointerInsideCanvas;
             this.overlayDirty = true;
-            const terrain = tile ? this.gameMap.getTile(tile.tx, tile.ty) : null;
+            const terrain = tile ? gameMap.getTile(tile.tx, tile.ty) : null;
             this.callbacks.onHoverTile?.(tile, terrain, pointerInsideCanvas);
           }
+        },
+      }
+    );
+
+    this.selectionController = new SelectionController(
+      this.game.canvas,
+      0,
+      gameMap.width,
+      gameMap.height,
+      {
+        getCameraView: () => this.cameraController.getView(),
+        isCameraPanning: () => this.cameraController.isCameraPanning(),
+        isSpaceHeld: () => this.cameraController.isSpaceHeld(),
+        getUnits: () => this.world.getUnits(),
+        onSelectionChange: (selectedIds) => {
+          const selectedUnits = selectedIds
+            .map((id) => this.world.getUnit(id))
+            .filter((u): u is Unit => u !== undefined);
+          this.callbacks.onSelectionChange?.(selectedUnits);
+        },
+        onSelectionBoxChange: (box) => {
+          this.callbacks.onSelectionBoxChange?.(box);
         },
         onSelectTile: (tile) => {
           this.selectedTile = tile;
           this.overlayDirty = true;
-          const terrain = tile ? this.gameMap.getTile(tile.tx, tile.ty) : null;
+          const terrain = tile ? gameMap.getTile(tile.tx, tile.ty) : null;
           this.callbacks.onSelectTile?.(tile, terrain);
+        },
+        onIssueMove: (unitIds, target, worldPos) => {
+          this.world.enqueueCommand({
+            type: 'move',
+            playerId: 0,
+            unitIds,
+            target,
+          });
+          this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
+        },
+        onIssueStop: (unitIds) => {
+          this.world.enqueueCommand({
+            type: 'stop',
+            playerId: 0,
+            unitIds,
+          });
         },
       }
     );
@@ -105,19 +158,22 @@ export class MapScene extends Phaser.Scene {
       view: this.cameraController.getView(),
       edgeScrollEnabled: this.cameraController.isEdgeScrollEnabled(),
     });
+    this.callbacks.onSelectionChange?.([]);
 
     this.scale.on('resize', (gameSize: Phaser.Structs.Size) => {
       this.cameraController.setViewport(gameSize.width, gameSize.height);
     });
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.selectionController.destroy();
       this.cameraController.destroy();
+      this.unitRenderer.destroy();
     });
   }
 
   override update(_time: number, delta: number): void {
-    this.clock.advance(delta, () => {
-      // Stage 1 core loop placeholder; simulation steps expand in Stages 2-7.
+    this.clock.advance(delta, (_tick, dtSec) => {
+      this.world.step(dtSec);
     });
 
     this.cameraController.update(delta / 1000);
@@ -126,6 +182,12 @@ export class MapScene extends Phaser.Scene {
       this.redrawOverlay();
       this.overlayDirty = false;
     }
+
+    this.unitRenderer.render(
+      this.world.getUnits(),
+      this.selectionController.getSelectedIds(),
+      delta
+    );
   }
 
   setEdgeScrollEnabled(enabled: boolean): void {
@@ -158,17 +220,14 @@ export class MapScene extends Phaser.Scene {
     cam.centerOn(view.centerX, view.centerY);
   }
 
-  /**
-   * Bakes the static 64x64 isometric terrain onto two 2048px-wide CanvasTextures
-   * so every GPU (including 4096-capped software WebGL) renders the full map in 2 draw calls.
-   */
   private bakeStaticMapTextures(): void {
+    const gameMap = this.world.map;
     const halfW = ISO_CONFIG.tileWidth * 0.5;
     const halfH = ISO_CONFIG.tileHeight * 0.5;
-    const leftWidth = this.gameMap.height * halfW;
-    const rightWidth = this.gameMap.width * halfW;
+    const leftWidth = gameMap.height * halfW;
+    const rightWidth = gameMap.width * halfW;
     const totalHeight =
-      (this.gameMap.width + this.gameMap.height) * halfH +
+      (gameMap.width + gameMap.height) * halfH +
       TERRAIN_VISUAL_CONFIG.canvasTopPadding +
       TERRAIN_VISUAL_CONFIG.canvasBottomPadding;
 
@@ -195,6 +254,7 @@ export class MapScene extends Phaser.Scene {
     worldOriginX: number,
     worldOriginY: number
   ): void {
+    const gameMap = this.world.map;
     if (this.textures.exists(key)) {
       this.textures.remove(key);
     }
@@ -212,30 +272,40 @@ export class MapScene extends Phaser.Scene {
     const tileW = ISO_CONFIG.tileWidth;
     const tileH = ISO_CONFIG.tileHeight;
 
-    // Back-to-front painter's order (wy = (tx + ty) * halfH increases with tx and ty)
-    for (let ty = 0; ty < this.gameMap.height; ty += 1) {
-      for (let tx = 0; tx < this.gameMap.width; tx += 1) {
-        const terrain = this.gameMap.getTile(tx, ty);
+    for (let ty = 0; ty < gameMap.height; ty += 1) {
+      for (let tx = 0; tx < gameMap.width; tx += 1) {
+        const terrain = gameMap.getTile(tx, ty);
         if (!terrain) {
           continue;
         }
         const [top, right, bottom, left] = getTileDiamondVertices(tx, ty, ISO_CONFIG);
 
-        // Quick horizontal cull against this half canvas
         if (right.wx < worldOriginX - tileW || left.wx > worldOriginX + width + tileW) {
           continue;
         }
 
-        drawBaseDiamond(ctx, top.wx, top.wy, right.wx, right.wy, bottom.wx, bottom.wy, left.wx, left.wy, tx, ty, terrain);
+        drawBaseDiamond(
+          ctx,
+          top.wx,
+          top.wy,
+          right.wx,
+          right.wy,
+          bottom.wx,
+          bottom.wy,
+          left.wx,
+          left.wy,
+          tx,
+          ty,
+          terrain
+        );
         drawTerrainFeature(ctx, tx, ty, terrain, tileW, tileH);
       }
     }
 
-    // Crisp outer boundary around the entire 64x64 isometric diamond
     const topCorner = gridToWorld(0, 0, ISO_CONFIG);
-    const rightCorner = gridToWorld(this.gameMap.width, 0, ISO_CONFIG);
-    const bottomCorner = gridToWorld(this.gameMap.width, this.gameMap.height, ISO_CONFIG);
-    const leftCorner = gridToWorld(0, this.gameMap.height, ISO_CONFIG);
+    const rightCorner = gridToWorld(gameMap.width, 0, ISO_CONFIG);
+    const bottomCorner = gridToWorld(gameMap.width, gameMap.height, ISO_CONFIG);
+    const leftCorner = gridToWorld(0, gameMap.height, ISO_CONFIG);
 
     ctx.beginPath();
     ctx.moveTo(topCorner.wx, topCorner.wy);
@@ -384,7 +454,6 @@ function drawTerrainFeature(
   }
 
   if (terrain === 'forest') {
-    // Simple stylized isometric tree block (placeholder until Stage 8 sprites)
     ctx.fillStyle = TERRAIN_VISUAL_CONFIG.forestTrunk;
     ctx.fillRect(center.wx - 2.5, center.wy - 6, 5, 9);
 
@@ -407,12 +476,10 @@ function drawTerrainFeature(
   }
 
   if (terrain === 'cliff') {
-    // Extruded rocky block rising above the tile diamond
     const lift = 14;
     const hw = tileW * 0.36;
     const hh = tileH * 0.36;
 
-    // Left shaded wall
     ctx.fillStyle = TERRAIN_VISUAL_CONFIG.cliffSideLeft;
     ctx.beginPath();
     ctx.moveTo(center.wx - hw, center.wy);
@@ -422,7 +489,6 @@ function drawTerrainFeature(
     ctx.closePath();
     ctx.fill();
 
-    // Right darker wall
     ctx.fillStyle = TERRAIN_VISUAL_CONFIG.cliffSideRight;
     ctx.beginPath();
     ctx.moveTo(center.wx + hw, center.wy);
@@ -432,7 +498,6 @@ function drawTerrainFeature(
     ctx.closePath();
     ctx.fill();
 
-    // Top plateau
     ctx.fillStyle = TERRAIN_VISUAL_CONFIG.cliffTop;
     ctx.beginPath();
     ctx.moveTo(center.wx, center.wy - hh - lift);

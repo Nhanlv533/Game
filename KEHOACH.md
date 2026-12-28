@@ -68,7 +68,7 @@ Mỗi bên bắt đầu: 1 Nhà chính, 3 dân, 200 gỗ, 200 thực, 100 vàng,
 - **Thắng/Thua:** Thua ngay khi không còn Nhà chính nào đã hoàn thiện (móng chưa xong không tính); có nút Đầu hàng.
 - **Sương mù (GĐ 7):** 3 trạng thái chuẩn RTS (Chưa khám phá → Đã khám phá giữ địa hình & bóng công trình thấy lần cuối → Đang thấy).
 - **AI (GĐ 6 & 8):** Tuyệt đối không gian lận tài nguyên/tốc độ sinh quân và **tuân thủ Sương mù** (tự đi trinh sát tìm nhà địch). GĐ 6 làm 1 mức chuẩn đánh sang trong 15 phút; GĐ 8 mở rộng 3 độ khó (Dễ / Thường / Khó khác nhau ở tốc độ ra quyết định và chiến thuật).
-- **Điều khiển:** Kéo chuột giữa / WASD / phím mũi tên + cuộn chuột zoom theo trỏ chuột + kéo viền màn hình (bật/tắt). Phím tắt: `A` (Attack-move), `S` (Dừng), `H` (Về Nhà chính), `.` (Chọn dân rảnh), `Ctrl+1..9` / `1..9` (Nhóm quân), `P` (Tạm dừng), phím nhanh xây/sinh quân.
+- **Điều khiển:** Kéo chuột giữa / Space+kéo chuột trái / phím mũi tên + cuộn chuột zoom theo trỏ chuột + kéo viền màn hình (bật/tắt). Phím tắt: `A` (Attack-move), `S` (Dừng), `H` (Về Nhà chính), `.` (Chọn dân rảnh), `Ctrl+1..9` / `1..9` (Nhóm quân), `P` (Tạm dừng), phím nhanh xây/sinh quân.
 
 ## 5. Lộ trình
 Làm đúng thứ tự. Mỗi giai đoạn phải chơi được trên trình duyệt.

@@ -13,14 +13,20 @@
   <body>
     <div id="app">
       <div id="game-root"></div>
+      <div id="selection-box" aria-hidden="true"></div>
 
       <header id="hud-top">
         <div class="hud-panel hud-brand">
           <span id="hud-title" class="hud-title">Vương Triều</span>
-          <span id="hud-stage-badge" class="hud-badge">GĐ 1</span>
+          <span id="hud-stage-badge" class="hud-badge">GĐ 2</span>
         </div>
 
         <div class="hud-panel hud-metrics">
+          <div class="hud-metric">
+            <span id="hud-units-label" class="hud-label">Quân đang chọn</span>
+            <span id="hud-units-value" class="hud-value hud-value-accent">0 quân</span>
+          </div>
+          <div class="hud-divider"></div>
           <div class="hud-metric">
             <span id="hud-selected-label" class="hud-label">Ô đã chọn</span>
             <span id="hud-selected-value" class="hud-value">Chưa chọn</span>

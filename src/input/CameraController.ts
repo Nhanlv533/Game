@@ -24,7 +24,6 @@ export interface CameraControllerConfig {
 export interface CameraControllerCallbacks {
   readonly onCameraChange: (snapshot: CameraSnapshot) => void;
   readonly onHoverTile: (tile: TilePos | null, pointerInsideCanvas: boolean) => void;
-  readonly onSelectTile: (tile: TilePos | null) => void;
 }
 
 export class CameraController {
@@ -45,11 +44,6 @@ export class CameraController {
   private lastPanClientX = 0;
   private lastPanClientY = 0;
 
-  private leftDownActive = false;
-  private leftDownClientX = 0;
-  private leftDownClientY = 0;
-  private leftDownDragged = false;
-
   constructor(
     canvas: HTMLCanvasElement,
     initialView: CameraView,
@@ -68,6 +62,14 @@ export class CameraController {
 
   getView(): CameraView {
     return this.view;
+  }
+
+  isCameraPanning(): boolean {
+    return this.isPanning;
+  }
+
+  isSpaceHeld(): boolean {
+    return this.keysDown.has('Space');
   }
 
   isEdgeScrollEnabled(): boolean {
@@ -130,10 +132,11 @@ export class CameraController {
     let moveX = 0;
     let moveY = 0;
 
-    if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) moveX -= 1;
-    if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) moveX += 1;
-    if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) moveY -= 1;
-    if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) moveY += 1;
+    // Arrow keys exclusively pan camera so A (Attack-move) and S (Stop) stay free for RTS commands
+    if (this.keysDown.has('ArrowLeft')) moveX -= 1;
+    if (this.keysDown.has('ArrowRight')) moveX += 1;
+    if (this.keysDown.has('ArrowUp')) moveY -= 1;
+    if (this.keysDown.has('ArrowDown')) moveY += 1;
 
     if (
       this.edgeScrollEnabled &&
@@ -221,14 +224,6 @@ export class CameraController {
       this.lastPanClientX = event.clientX;
       this.lastPanClientY = event.clientY;
       this.canvas.style.cursor = 'grabbing';
-      return;
-    }
-
-    if (event.button === 0) {
-      this.leftDownActive = true;
-      this.leftDownClientX = event.clientX;
-      this.leftDownClientY = event.clientY;
-      this.leftDownDragged = false;
     }
   };
 
@@ -253,16 +248,6 @@ export class CameraController {
       return;
     }
 
-    if (this.leftDownActive) {
-      const dist = Math.hypot(
-        event.clientX - this.leftDownClientX,
-        event.clientY - this.leftDownClientY
-      );
-      if (dist >= CAMERA_CONFIG.dragThresholdPx) {
-        this.leftDownDragged = true;
-      }
-    }
-
     if (inside) {
       this.emitHoverFromCurrentPointer();
     } else {
@@ -274,23 +259,6 @@ export class CameraController {
     if (this.isPanning && (event.button === 1 || event.button === 0)) {
       this.isPanning = false;
       this.canvas.style.cursor = this.keysDown.has('Space') ? 'grab' : 'default';
-      return;
-    }
-
-    if (this.leftDownActive && event.button === 0) {
-      this.leftDownActive = false;
-      if (!this.leftDownDragged) {
-        const pt = this.getCanvasPoint(event.clientX, event.clientY);
-        const tile = screenToTile(
-          pt.sx,
-          pt.sy,
-          this.view,
-          this.config.width,
-          this.config.height,
-          ISO_CONFIG
-        );
-        this.callbacks.onSelectTile(tile);
-      }
     }
   };
 
@@ -360,7 +328,6 @@ export class CameraController {
   private readonly onWindowBlur = (): void => {
     this.keysDown.clear();
     this.isPanning = false;
-    this.leftDownActive = false;
     this.pointerInsideCanvas = false;
     this.canvas.style.cursor = 'default';
   };
