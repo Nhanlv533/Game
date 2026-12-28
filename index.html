@@ -13,9 +13,44 @@
   <body>
     <div id="app">
       <div id="game-root"></div>
-      <div id="hud-overlay">
-        <button id="locale-toggle" type="button" aria-label="Switch language">VI / EN</button>
-      </div>
+
+      <header id="hud-top">
+        <div class="hud-panel hud-brand">
+          <span id="hud-title" class="hud-title">Vương Triều</span>
+          <span id="hud-stage-badge" class="hud-badge">GĐ 1</span>
+        </div>
+
+        <div class="hud-panel hud-metrics">
+          <div class="hud-metric">
+            <span id="hud-selected-label" class="hud-label">Ô đã chọn</span>
+            <span id="hud-selected-value" class="hud-value">Chưa chọn</span>
+          </div>
+          <div class="hud-divider"></div>
+          <div class="hud-metric">
+            <span id="hud-hover-label" class="hud-label">Đang trỏ</span>
+            <span id="hud-hover-value" class="hud-value">—</span>
+          </div>
+          <div class="hud-divider"></div>
+          <div class="hud-metric">
+            <span id="hud-zoom-label" class="hud-label">Thu phóng</span>
+            <div class="hud-zoom-group">
+              <button id="zoom-out-btn" class="hud-icon-btn" type="button" aria-label="Zoom out">−</button>
+              <span id="hud-zoom-value" class="hud-value">100%</span>
+              <button id="zoom-in-btn" class="hud-icon-btn" type="button" aria-label="Zoom in">+</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="hud-panel hud-actions">
+          <button id="reset-camera-btn" class="hud-btn" type="button">Về căn cứ (H)</button>
+          <button id="edge-scroll-toggle" class="hud-btn" type="button" data-active="false">Kéo viền: Tắt</button>
+          <button id="locale-toggle" class="hud-btn hud-btn-accent" type="button" aria-label="Switch language">VI</button>
+        </div>
+      </header>
+
+      <footer id="hud-bottom">
+        <div id="hud-controls-hint" class="hud-hint"></div>
+      </footer>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

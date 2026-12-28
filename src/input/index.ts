@@ -1,2 +1,6 @@
-/** Mouse & keyboard input controllers will be implemented starting in Stage 1-2. */
-export {};
+export { CameraController } from './CameraController';
+export type {
+  CameraControllerCallbacks,
+  CameraControllerConfig,
+  CameraSnapshot,
+} from './CameraController';

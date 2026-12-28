@@ -1,41 +1,58 @@
 import './style.css';
 import Phaser from 'phaser';
-import { BOOT_RENDER_CONFIG } from './data/config';
-import { DEFAULT_LOCALE, nextLocale, t, type Locale } from './data/i18n';
-import { BootScene } from './render/BootScene';
+import { generateMap } from './core';
+import { SIMULATION_CONFIG, TERRAIN_VISUAL_CONFIG } from './data/config';
+import { DEFAULT_LOCALE, nextLocale, type Locale } from './data/i18n';
+import { MapScene } from './render/MapScene';
+import { MapHud } from './ui';
 
-const bootScene = new BootScene();
+let currentLocale: Locale = DEFAULT_LOCALE;
+const gameMap = generateMap(SIMULATION_CONFIG.defaultSeed);
+
+const hud = new MapHud({
+  onToggleLocale: () => {
+    currentLocale = nextLocale(currentLocale);
+    hud.setLocale(currentLocale);
+  },
+  onToggleEdgeScroll: () => {
+    mapScene.setEdgeScrollEnabled(!mapScene.isEdgeScrollEnabled());
+  },
+  onResetCamera: () => {
+    mapScene.resetCameraToHome();
+  },
+  onZoomIn: () => {
+    mapScene.zoomByStep(1);
+  },
+  onZoomOut: () => {
+    mapScene.zoomByStep(-1);
+  },
+});
+
+const mapScene = new MapScene(gameMap, {
+  onHoverTile: (tile, terrain) => {
+    hud.setHoveredTile(tile, terrain);
+  },
+  onSelectTile: (tile, terrain) => {
+    hud.setSelectedTile(tile, terrain);
+  },
+  onCameraChange: (snapshot) => {
+    hud.setCameraState(snapshot.view.zoom, snapshot.edgeScrollEnabled);
+  },
+});
+
+hud.setLocale(currentLocale);
 
 const gameConfig: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,
   parent: 'game-root',
   width: window.innerWidth,
   height: window.innerHeight,
-  backgroundColor: BOOT_RENDER_CONFIG.backgroundColor,
+  backgroundColor: TERRAIN_VISUAL_CONFIG.backgroundColor,
   scale: {
     mode: Phaser.Scale.RESIZE,
     autoCenter: Phaser.Scale.CENTER_BOTH,
   },
-  scene: [bootScene],
+  scene: [mapScene],
 };
 
 new Phaser.Game(gameConfig);
-
-let currentLocale: Locale = DEFAULT_LOCALE;
-const localeButton = document.getElementById('locale-toggle');
-
-function applyLocale(locale: Locale): void {
-  currentLocale = locale;
-  document.documentElement.lang = locale;
-  document.title = t('gameTitle', locale);
-  if (localeButton) {
-    localeButton.textContent = t('languageToggle', locale);
-  }
-  bootScene.setLocale(locale);
-}
-
-applyLocale(currentLocale);
-
-localeButton?.addEventListener('click', () => {
-  applyLocale(nextLocale(currentLocale));
-});

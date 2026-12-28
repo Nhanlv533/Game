@@ -1,0 +1,134 @@
+import type { TerrainType, TilePos } from '../core';
+import { DEFAULT_LOCALE, t, type Locale, type TranslationKey } from '../data/i18n';
+
+export interface MapHudCallbacks {
+  readonly onToggleLocale: () => void;
+  readonly onToggleEdgeScroll: () => void;
+  readonly onResetCamera: () => void;
+  readonly onZoomIn: () => void;
+  readonly onZoomOut: () => void;
+}
+
+export class MapHud {
+  private locale: Locale = DEFAULT_LOCALE;
+  private selectedTile: TilePos | null = null;
+  private selectedTerrain: TerrainType | null = null;
+  private hoveredTile: TilePos | null = null;
+  private hoveredTerrain: TerrainType | null = null;
+  private zoom = 1;
+  private edgeScrollEnabled = false;
+
+  private readonly titleEl: HTMLElement | null;
+  private readonly badgeEl: HTMLElement | null;
+  private readonly selectedLabelEl: HTMLElement | null;
+  private readonly selectedValueEl: HTMLElement | null;
+  private readonly hoverLabelEl: HTMLElement | null;
+  private readonly hoverValueEl: HTMLElement | null;
+  private readonly zoomLabelEl: HTMLElement | null;
+  private readonly zoomValueEl: HTMLElement | null;
+  private readonly hintEl: HTMLElement | null;
+  private readonly localeButton: HTMLButtonElement | null;
+  private readonly edgeScrollButton: HTMLButtonElement | null;
+  private readonly resetCameraButton: HTMLButtonElement | null;
+  private readonly zoomInButton: HTMLButtonElement | null;
+  private readonly zoomOutButton: HTMLButtonElement | null;
+
+  constructor(callbacks: MapHudCallbacks) {
+    this.titleEl = document.getElementById('hud-title');
+    this.badgeEl = document.getElementById('hud-stage-badge');
+    this.selectedLabelEl = document.getElementById('hud-selected-label');
+    this.selectedValueEl = document.getElementById('hud-selected-value');
+    this.hoverLabelEl = document.getElementById('hud-hover-label');
+    this.hoverValueEl = document.getElementById('hud-hover-value');
+    this.zoomLabelEl = document.getElementById('hud-zoom-label');
+    this.zoomValueEl = document.getElementById('hud-zoom-value');
+    this.hintEl = document.getElementById('hud-controls-hint');
+
+    this.localeButton = document.getElementById('locale-toggle') as HTMLButtonElement | null;
+    this.edgeScrollButton = document.getElementById('edge-scroll-toggle') as HTMLButtonElement | null;
+    this.resetCameraButton = document.getElementById('reset-camera-btn') as HTMLButtonElement | null;
+    this.zoomInButton = document.getElementById('zoom-in-btn') as HTMLButtonElement | null;
+    this.zoomOutButton = document.getElementById('zoom-out-btn') as HTMLButtonElement | null;
+
+    this.localeButton?.addEventListener('click', callbacks.onToggleLocale);
+    this.edgeScrollButton?.addEventListener('click', callbacks.onToggleEdgeScroll);
+    this.resetCameraButton?.addEventListener('click', callbacks.onResetCamera);
+    this.zoomInButton?.addEventListener('click', callbacks.onZoomIn);
+    this.zoomOutButton?.addEventListener('click', callbacks.onZoomOut);
+
+    this.render();
+  }
+
+  setLocale(locale: Locale): void {
+    this.locale = locale;
+    document.documentElement.lang = locale;
+    document.title = t('gameTitle', locale);
+    this.render();
+  }
+
+  setSelectedTile(tile: TilePos | null, terrain: TerrainType | null): void {
+    this.selectedTile = tile;
+    this.selectedTerrain = terrain;
+    this.renderSelection();
+  }
+
+  setHoveredTile(tile: TilePos | null, terrain: TerrainType | null): void {
+    this.hoveredTile = tile;
+    this.hoveredTerrain = terrain;
+    this.renderHover();
+  }
+
+  setCameraState(zoom: number, edgeScrollEnabled: boolean): void {
+    this.zoom = zoom;
+    this.edgeScrollEnabled = edgeScrollEnabled;
+    this.renderCamera();
+  }
+
+  private render(): void {
+    if (this.titleEl) this.titleEl.textContent = t('gameTitle', this.locale);
+    if (this.badgeEl) this.badgeEl.textContent = t('stageBadge', this.locale);
+    if (this.selectedLabelEl) this.selectedLabelEl.textContent = t('selectedTileLabel', this.locale);
+    if (this.hoverLabelEl) this.hoverLabelEl.textContent = t('hoveredTileLabel', this.locale);
+    if (this.zoomLabelEl) this.zoomLabelEl.textContent = t('zoomLabel', this.locale);
+    if (this.hintEl) this.hintEl.textContent = t('controlsHint', this.locale);
+    if (this.localeButton) this.localeButton.textContent = t('languageToggle', this.locale);
+    if (this.resetCameraButton) this.resetCameraButton.textContent = t('resetCamera', this.locale);
+
+    this.renderSelection();
+    this.renderHover();
+    this.renderCamera();
+  }
+
+  private renderSelection(): void {
+    if (!this.selectedValueEl) return;
+    if (!this.selectedTile || !this.selectedTerrain) {
+      this.selectedValueEl.textContent = t('noneLabel', this.locale);
+      return;
+    }
+    const terrainName = t(`terrain_${this.selectedTerrain}` as TranslationKey, this.locale);
+    this.selectedValueEl.textContent = `(${this.selectedTile.tx}, ${this.selectedTile.ty}) • ${terrainName}`;
+  }
+
+  private renderHover(): void {
+    if (!this.hoverValueEl) return;
+    if (!this.hoveredTile || !this.hoveredTerrain) {
+      this.hoverValueEl.textContent = t('outOfBoundsLabel', this.locale);
+      return;
+    }
+    const terrainName = t(`terrain_${this.hoveredTerrain}` as TranslationKey, this.locale);
+    this.hoverValueEl.textContent = `(${this.hoveredTile.tx}, ${this.hoveredTile.ty}) • ${terrainName}`;
+  }
+
+  private renderCamera(): void {
+    if (this.zoomValueEl) {
+      this.zoomValueEl.textContent = `${Math.round(this.zoom * 100)}%`;
+    }
+    if (this.edgeScrollButton) {
+      this.edgeScrollButton.textContent = t(
+        this.edgeScrollEnabled ? 'edgeScrollOn' : 'edgeScrollOff',
+        this.locale
+      );
+      this.edgeScrollButton.dataset.active = String(this.edgeScrollEnabled);
+    }
+  }
+}

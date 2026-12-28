@@ -4,22 +4,42 @@ export const DEFAULT_LOCALE: Locale = 'vi';
 
 const vi = {
   gameTitle: 'Vương Triều',
-  stageSubtitle: 'Giai đoạn {stage}: Khung dự án sẵn sàng',
-  tickCounter: 'Tick lõi: {tick} ({rate} tick/giây)',
-  mapInfo: 'Bản đồ: {width}×{height} ô  •  Seed: {seed}',
-  readyStatus: 'Phaser 3 + Fixed-Tick Core + i18n hoạt động ổn định',
-  languageToggle: 'Ngôn ngữ: VI',
+  stageBadge: 'GĐ 1 • Bản đồ Isometric',
+  languageToggle: 'VI',
+  edgeScrollOn: 'Kéo viền: Bật',
+  edgeScrollOff: 'Kéo viền: Tắt',
+  resetCamera: 'Về căn cứ (H)',
+  selectedTileLabel: 'Ô đã chọn',
+  hoveredTileLabel: 'Đang trỏ',
+  zoomLabel: 'Thu phóng',
+  noneLabel: 'Chưa chọn',
+  outOfBoundsLabel: 'Ngoài bản đồ',
+  controlsHint: 'Chuột trái: chọn ô • Chuột giữa / Space+kéo / WASD: di camera • Cuộn chuột: zoom',
+  terrain_grass: 'Đồng cỏ',
+  terrain_forest: 'Rừng cây',
+  terrain_water: 'Mặt nước',
+  terrain_cliff: 'Vách đá',
 } as const;
 
 export type TranslationKey = keyof typeof vi;
 
 const en: Record<TranslationKey, string> = {
   gameTitle: 'Realm of Ages',
-  stageSubtitle: 'Stage {stage}: Project scaffold ready',
-  tickCounter: 'Core tick: {tick} ({rate} ticks/sec)',
-  mapInfo: 'Map: {width}×{height} tiles  •  Seed: {seed}',
-  readyStatus: 'Phaser 3 + Fixed-Tick Core + i18n running smoothly',
-  languageToggle: 'Language: EN',
+  stageBadge: 'Stage 1 • Isometric Map',
+  languageToggle: 'EN',
+  edgeScrollOn: 'Edge scroll: On',
+  edgeScrollOff: 'Edge scroll: Off',
+  resetCamera: 'Home (H)',
+  selectedTileLabel: 'Selected',
+  hoveredTileLabel: 'Hover',
+  zoomLabel: 'Zoom',
+  noneLabel: 'None',
+  outOfBoundsLabel: 'Outside map',
+  controlsHint: 'Left-click: pick tile • Middle-drag / Space+drag / WASD: pan • Scroll: zoom',
+  terrain_grass: 'Grassland',
+  terrain_forest: 'Forest',
+  terrain_water: 'Water',
+  terrain_cliff: 'Cliff',
 };
 
 export const TRANSLATIONS: Record<Locale, Record<TranslationKey, string>> = {

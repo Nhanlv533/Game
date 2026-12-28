@@ -8,9 +8,11 @@ describe('i18n', () => {
     expect(enKeys).toEqual(viKeys);
   });
 
-  it('interpolates parameters cleanly in both locales', () => {
-    expect(t('stageSubtitle', 'vi', { stage: 0 })).toContain('0');
-    expect(t('stageSubtitle', 'en', { stage: 0 })).toContain('0');
+  it('resolves terrain and UI keys cleanly in both locales', () => {
+    expect(t('gameTitle', 'vi')).toBe('Vương Triều');
+    expect(t('gameTitle', 'en')).toBe('Realm of Ages');
+    expect(t('terrain_grass', 'vi').length).toBeGreaterThan(0);
+    expect(t('terrain_grass', 'en').length).toBeGreaterThan(0);
     expect(nextLocale('vi')).toBe('en');
     expect(nextLocale('en')).toBe('vi');
   });
