@@ -1,37 +1,44 @@
 import Phaser from 'phaser';
-import type { Unit } from '../core';
+import type { Projectile, Unit } from '../core';
 import { ISO_CONFIG, SELECTION_CONFIG } from '../data/config';
 import { RESOURCE_STATS } from '../data/resources';
 import { PLAYER_COLORS, UNIT_STATS } from '../data/units';
 import { gridToWorld } from './iso';
 
-interface MoveMarker {
+interface OrderMarker {
   readonly wx: number;
   readonly wy: number;
+  readonly color: number;
   elapsedMs: number;
 }
 
 export class UnitRenderer {
   private readonly graphics: Phaser.GameObjects.Graphics;
-  private readonly markers: MoveMarker[] = [];
+  private readonly fxGraphics: Phaser.GameObjects.Graphics;
+  private readonly markers: OrderMarker[] = [];
   private animTimeMs = 0;
 
-  constructor(scene: Phaser.Scene, depth: number = 20) {
+  constructor(scene: Phaser.Scene, depth: number = 20, fxDepth: number = 26) {
     this.graphics = scene.add.graphics();
     this.graphics.setDepth(depth);
+    this.fxGraphics = scene.add.graphics();
+    this.fxGraphics.setDepth(fxDepth);
   }
 
-  addMoveMarker(wx: number, wy: number): void {
-    this.markers.push({ wx, wy, elapsedMs: 0 });
+  addMoveMarker(wx: number, wy: number, color: number = SELECTION_CONFIG.moveMarkerColor): void {
+    this.markers.push({ wx, wy, color, elapsedMs: 0 });
   }
 
   render(
     units: readonly Unit[],
     selectedIds: ReadonlySet<number>,
-    deltaMs: number
+    deltaMs: number,
+    projectiles: readonly Projectile[] = [],
+    inspectedEnemyUnitId: number | null = null
   ): void {
     this.animTimeMs += deltaMs;
     this.graphics.clear();
+    this.fxGraphics.clear();
 
     this.drawMoveMarkers(deltaMs);
 
@@ -44,12 +51,17 @@ export class UnitRenderer {
     });
 
     for (const unit of sorted) {
-      this.drawUnit(unit, selectedIds.has(unit.id));
+      this.drawUnit(unit, selectedIds.has(unit.id), unit.id === inspectedEnemyUnitId);
+    }
+
+    for (const projectile of projectiles) {
+      this.drawProjectile(projectile);
     }
   }
 
   destroy(): void {
     this.graphics.destroy();
+    this.fxGraphics.destroy();
   }
 
   private drawMoveMarkers(deltaMs: number): void {
@@ -68,16 +80,15 @@ export class UnitRenderer {
       const rx = 8 + progress * 16;
       const ry = rx * 0.5;
 
-      this.graphics.lineStyle(2, SELECTION_CONFIG.moveMarkerColor, alpha);
+      this.graphics.lineStyle(2, marker.color, alpha);
       this.graphics.strokeEllipse(marker.wx, marker.wy, rx * 2, ry * 2);
 
-      // Small inner dot
-      this.graphics.fillStyle(SELECTION_CONFIG.moveMarkerColor, alpha * 0.8);
+      this.graphics.fillStyle(marker.color, alpha * 0.8);
       this.graphics.fillCircle(marker.wx, marker.wy, 2.5 * (1 - progress * 0.5));
     }
   }
 
-  private drawUnit(unit: Unit, isSelected: boolean): void {
+  private drawUnit(unit: Unit, isSelected: boolean, isInspectedEnemy: boolean): void {
     const pos = gridToWorld(unit.x, unit.y, ISO_CONFIG);
     const stats = UNIT_STATS[unit.type];
     const palette = PLAYER_COLORS[unit.playerId];
@@ -85,7 +96,9 @@ export class UnitRenderer {
 
     const footX = pos.wx;
     const gatherBob =
-      unit.state === 'gathering' ? Math.sin(this.animTimeMs * 0.015 + unit.id) * 1.4 : 0;
+      unit.state === 'gathering' || unit.state === 'building' || unit.state === 'repairing'
+        ? Math.sin(this.animTimeMs * 0.015 + unit.id) * 1.4
+        : 0;
     const footY = pos.wy + gatherBob;
     const r = stats.visualRadius;
     const h = stats.visualHeight;
@@ -97,6 +110,9 @@ export class UnitRenderer {
     // Isometric selection ring under feet
     if (isSelected) {
       g.lineStyle(2, SELECTION_CONFIG.selectionRingColor, SELECTION_CONFIG.selectionRingAlpha);
+      g.strokeEllipse(footX, pos.wy, r * 2.8, r * 1.45);
+    } else if (isInspectedEnemy) {
+      g.lineStyle(2, 0xff6b6b, 0.95);
       g.strokeEllipse(footX, pos.wy, r * 2.8, r * 1.45);
     }
 
@@ -123,6 +139,62 @@ export class UnitRenderer {
       g.lineStyle(1, 0x111111, 0.9);
       g.strokeCircle(footX + r * 0.85, footY - h * 0.52, 3.6);
     }
+
+    // Melee attack slash effect
+    if (unit.attackFlashTicks > 0 && unit.attackFlashTarget) {
+      const targetWorld = gridToWorld(
+        unit.attackFlashTarget.x,
+        unit.attackFlashTarget.y,
+        ISO_CONFIG
+      );
+      const midX = (footX + targetWorld.wx) * 0.5;
+      const midY = (footY - h * 0.5 + targetWorld.wy - 10) * 0.5;
+      const fx = this.fxGraphics;
+      fx.lineStyle(2.2, 0xfff3b0, 0.95);
+      fx.lineBetween(footX, footY - h * 0.55, midX, midY);
+      fx.fillStyle(0xf39c12, 0.85);
+      fx.fillCircle(midX, midY, 3.2);
+    }
+
+    // Unit HP bar (shown when damaged, selected, or inspected)
+    const hpRatio = Math.max(0, Math.min(1, unit.hp / unit.maxHp));
+    if (isSelected || isInspectedEnemy || hpRatio < 0.999) {
+      const fx = this.fxGraphics;
+      const barW = Math.max(18, r * 2.4);
+      const barH = 3.5;
+      const bx = footX - barW * 0.5;
+      const by = footY - h - 9;
+      const hpColor = hpRatio > 0.5 ? 0x2ecc71 : hpRatio > 0.25 ? 0xf39c12 : 0xe74c3c;
+
+      fx.fillStyle(0x111827, 0.85);
+      fx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+      fx.fillStyle(hpColor, 1);
+      fx.fillRect(bx, by, barW * hpRatio, barH);
+    }
+  }
+
+  private drawProjectile(projectile: Projectile): void {
+    const fx = this.fxGraphics;
+    const head = gridToWorld(projectile.x, projectile.y, ISO_CONFIG);
+    const tailGridX = projectile.x - (projectile.vx / projectile.speed) * 0.35;
+    const tailGridY = projectile.y - (projectile.vy / projectile.speed) * 0.35;
+    const tail = gridToWorld(tailGridX, tailGridY, ISO_CONFIG);
+
+    // Subtle visual flight height above ground
+    const heightOffset = 12;
+    const palette = PLAYER_COLORS[projectile.playerId];
+
+    // Shadow on ground
+    fx.lineStyle(1.2, 0x000000, 0.28);
+    fx.lineBetween(tail.wx, tail.wy, head.wx, head.wy);
+
+    // Arrow shaft
+    fx.lineStyle(2, 0xf5deb3, 1);
+    fx.lineBetween(tail.wx, tail.wy - heightOffset, head.wx, head.wy - heightOffset);
+
+    // Arrowhead
+    fx.fillStyle(palette.secondary, 1);
+    fx.fillCircle(head.wx, head.wy - heightOffset, 2.2);
   }
 
   private drawVillager(

@@ -7,9 +7,9 @@
 | 1 | Hoàn thành | Bản đồ isometric 64×64, camera kéo & zoom, bấm sáng đúng ô + sửa lỗi HUD "—" |
 | 2 | Hoàn thành | Chọn quân, A* + tách va chạm, nhóm quân Ctrl+1..9/1..9, nút toàn màn hình, chặn phím trình duyệt |
 | 3 | Hoàn thành | Nhà chính 3×3 & 4 tài nguyên đối xứng, dân khai thác/xếp hàng/nộp đồ/tự tìm mỏ mới, bảo toàn 100% (40 test) |
-| 4 | Hoàn thành | Đặt móng, xây dựng/sửa chữa, trần dân số (50), hàng đợi sinh quân (10/nhà, hoàn 95%), điểm tập kết, CommandPanel |
-| 5 | Tiếp theo | Chiến đấu, đạn vật lý, khắc chế, tháp, thắng/thua |
-| 6 | Chưa làm | Máy đối thủ (tuân thủ sương mù, không gian lận) |
+| 4 | Hoàn thành | Đặt móng, xây dựng/sửa chữa, trần dân số (50), hàng đợi sinh quân (10/nhà, hoàn 95%), điểm tập kết, soi trữ lượng mỏ |
+| 5 | Hoàn thành | Chiến đấu, khắc chế ×1.5, tên vật lý né được, tự động đánh/Attack-Move (A), Tháp canh, soi địch, Thắng/Thua & Đầu hàng |
+| 6 | Tiếp theo | Máy đối thủ (tuân thủ sương mù, không gian lận) |
 | 7 | Chưa làm | Sương mù 3 trạng thái, minimap, phím tắt, lên đời 2 |
 | 8 | Chưa làm | Sprite gốc, âm thanh Web Audio, menu, cân bằng, deploy |
 
@@ -61,4 +61,25 @@
   - Tự kiểm tra: `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (9 file, **47/47 test pass**), `npm run build` (pass).
   - Tự kiểm thử trình duyệt (`npm run dev`, viewport `1280×712`): 0 lỗi console/JS; `#hud-top` gọn 1 hàng (`41px`); khởi đầu `3/5` dân số & `200/200/100/100`; đặt sinh 3 Dân (`200 → 50` Thực), bấm huỷ ô #3 hoàn đúng `47` Thực (`50 → 97`, hoàn 95%); cắm cờ tập kết Nhà chính; chạm trần `5/5` đỏ + cảnh báo `"Tạm dừng 100% — Thiếu nhà dân!"`; bấm Ruộng hiện báo Đời 2; đặt móng đè Nhà chính hiện báo `"Không thể xây đè ở vị trí này!"`; xây Nhà dân (`200 → 170` Gỗ) xong tự nhả dân thứ 6 thành `6/9`; xây Trại lính (`170 → 20` Gỗ) xong bấm sinh Bộ binh khi thiếu Thực hiện `"Không đủ tài nguyên!"`.
 - **Còn lỗi:** Không có. *(Ghi chú minh bạch: trên trình duyệt chưa có nút gây sát thương hay nút lên Đời 2 nên luồng sửa nhà `repair`, Ruộng Đời 2 `farm`, huỷ móng đang xây dở và trần cứng `50` dân số được kiểm chứng qua unit test tự động ở `tests/core/construction.test.ts`.)*
-- **Việc tiếp theo:** Giai đoạn 5 — Chiến đấu, đạn vật lý, khắc chế (`×1.5`: Bộ binh > Kỵ binh > Cung thủ > Bộ binh), Tháp canh tự bắn, điều kiện thắng/thua khi phá Nhà chính địch.
+- **Bổ sung sau GĐ 4:** Bấm chuột trái vào mỏ tài nguyên (Gỗ, Thực, Vàng, Đá) sáng viền vàng và hiện trực tiếp trữ lượng còn lại (`còn lại / ban đầu` + thanh tiến độ) trong `CommandPanel` và HUD trên.
+
+### Giai đoạn 5 — Hoàn thành (2026-12-28)
+- **Đã xong:**
+  - Chỉ số chiến đấu trong `src/data/combat.ts` (`COUNTER_MULTIPLIER = 1.5`, vòng khắc chế `Bộ binh > Kỵ binh > Cung thủ > Bộ binh`, `COMBAT_CONFIG`, `TOWER_COMBAT_STATS`: công 10, tầm 6, bắn mỗi 1.6s), bổ sung `attackIntervalSec` & `isRanged` trong `src/data/units.ts`, bản dịch `vi`/`en` mới trong `src/data/i18n/index.ts`.
+  - Lõi chiến đấu & đạn vật lý trong `src/core/projectile.ts`, `src/core/types.ts`, `src/core/unit.ts`, `src/core/building.ts`, `src/core/world.ts`:
+    - Tam giác khắc chế `×1.5` (`Bộ binh` đánh `Kỵ binh` 12, `Kỵ binh` đánh `Cung thủ` 15, `Cung thủ` bắn `Bộ binh` 9).
+    - Tên bay vật lý đường thẳng có kiểm tra va chạm quét đoạn (`distancePointToSegment` & `segmentIntersectsBuilding`): Kỵ binh chạy ngang có thể né tên; tên không bao giờ gây sát thương đồng đội.
+    - Tự động tấn công (`aggroRange = 6.5`, dây xích đuổi `9.5`) cho quân chiến đấu đứng nhàn, còn Dân luôn thụ động trừ khi người chơi ra lệnh `attack` trực tiếp.
+    - Chế độ `Attack-Move (A)`: hành quân về đích, gặp địch dọc đường dừng lại tiêu diệt rồi tiếp tục đi tới đích.
+    - Tháp canh hoàn thiện (`tower`) tự động bắn tên vào địch gần nhất trong tầm `6` ô; móng tháp chưa xây xong không bắn.
+    - Điều kiện Thắng/Thua (`MatchOutcome`): phá huỷ Nhà chính hoàn thiện cuối cùng của địch → Thắng (kể cả khi địch đang có móng Nhà chính dở); mất Nhà chính cuối cùng hoặc bấm Đầu hàng (`surrender`) → Thua; đóng băng mô phỏng sau khi trận kết thúc.
+  - Render, Input & UI:
+    - `UnitRenderer` & `WorldEntityRenderer`: thanh máu trên đầu đơn vị, tia chém cận chiến, tên bay vật lý, vòng đánh dấu lệnh tấn công màu đỏ, vòng soi địch màu đỏ cho cả quân và nhà địch.
+    - `SelectionController` & `MapScene`: chuột phải vào quân địch hoặc nhà địch để tấn công; phím `A` + chuột trái để `Attack-Move` (`Esc`/chuột phải để huỷ); bấm trái vào quân/nhà địch để soi chỉ số & máu trực tiếp (chỉ đọc, chặn mọi thao tác sinh quân/huỷ móng lên nhà địch); tự dọn ID quân đã chết khỏi vùng chọn.
+    - `CommandPanel`, `MapHud`, `index.html`, `src/style.css`, `src/main.ts`: thẻ quân chiến đấu & soi địch (badge `Địch` đỏ, cập nhật HP tại chỗ), banner `Attack-Move`, nút `Đầu hàng` trên HUD (giữ `#hud-top` gọn 1 hàng `41px` ở `1280×712`), hộp thoại kết quả `CHIẾN THẮNG!` / `THẤT BẠI` kèm nút `Chơi lại`.
+  - Unit tests (`tests/core/combat.test.ts` — 6 bộ test): khắc chế `×1.5` công thức & thực chiến, tên bay vật lý Kỵ binh né được & không bắn trúng đồng đội, auto-aggro quân chiến đấu vs Dân thụ động, `Attack-Move`, Tháp canh tự bắn trong tầm 6 & bỏ qua móng chưa xong, Thắng/Thua khi phá Nhà chính cuối cùng (kèm móng Nhà chính dở) & Đầu hàng + đóng băng tick.
+  - Tự kiểm tra: `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (10 file, **53/53 test pass**), `npm run build` (pass).
+  - Tự kiểm thử trình duyệt (`npm run dev`, viewport `1280×712`): 0 lỗi console/JS; `#hud-top` gọn 1 hàng (`41px`) có nút `Đầu hàng`; bấm `Đầu hàng` → hiện modal `THẤT BẠI` → bấm `Chơi lại` reset sạch trận; xây Trại lính & sinh 2 Bộ binh (`5/5` dân số); test `A` bật/tắt banner `Attack-Move`; kéo camera sang căn cứ địch `(52, 9)`, bấm soi Nhà chính địch (`Nhà chính (Địch)`, `HP 2400/2400`, chỉ đọc); điều quân đánh tụt HP Nhà chính địch trực tiếp (`2400 → 1520 → 1423 → 1390 → 0`) → hiện modal `CHIẾN THẮNG!` và chụp ảnh nghiệm thu.
+- **Còn lỗi:** Không có. *(Ghi chú minh bạch: trên trình duyệt chưa mở khoá nút lên Đời 2 để xây Trại cung/Chuồng ngựa/Tháp canh trực tiếp, nên cung thủ bắn tên vật lý né được, tam giác khắc chế `×1.5` giữa 3 binh chủng và Tháp canh tự bắn được kiểm chứng qua unit test tự động ở `tests/core/combat.test.ts`.)*
+- **Việc tiếp theo:** Giai đoạn 6 — Máy đối thủ (AI) thu tài nguyên, xây nhà, lên đời, sinh quân và tấn công theo đợt thông qua cùng kiểu `Command` (không gian lận tài nguyên).
+

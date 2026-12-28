@@ -29,7 +29,9 @@ export interface SelectionControllerCallbacks {
   readonly onSelectionChange: (selectedIds: readonly number[]) => void;
   readonly onSelectedBuildingChange: (buildingId: number | null) => void;
   readonly onSelectedResourceChange: (resourceId: number | null) => void;
+  readonly onInspectedEnemyUnitChange: (unitId: number | null) => void;
   readonly onPlacementModeChange: (buildingType: BuildingType | null) => void;
+  readonly onAttackMoveModeChange: (active: boolean) => void;
   readonly onPlaceBuilding: (
     buildingType: BuildingType,
     tile: TilePos,
@@ -43,6 +45,12 @@ export interface SelectionControllerCallbacks {
     unitIds: readonly number[],
     target: GridPos,
     tile: TilePos | null,
+    worldPos: WorldPos,
+    enemyUnitId: number | null
+  ) => void;
+  readonly onAttackMoveOrder: (
+    unitIds: readonly number[],
+    target: GridPos,
     worldPos: WorldPos
   ) => void;
   readonly onRightClickBuildingOrder: (
@@ -76,7 +84,9 @@ export class SelectionController {
   private readonly controlGroups = new Map<number, number[]>();
   private selectedBuildingId: number | null = null;
   private selectedResourceId: number | null = null;
+  private inspectedEnemyUnitId: number | null = null;
   private placementBuildingType: BuildingType | null = null;
+  private attackMoveMode = false;
 
   private leftDown = false;
   private startSx = 0;
@@ -117,15 +127,44 @@ export class SelectionController {
     return this.selectedResourceId;
   }
 
+  getInspectedEnemyUnitId(): number | null {
+    return this.inspectedEnemyUnitId;
+  }
+
   getPlacementBuildingType(): BuildingType | null {
     return this.placementBuildingType;
+  }
+
+  isAttackMoveMode(): boolean {
+    return this.attackMoveMode;
   }
 
   getControlGroup(slot: number): readonly number[] {
     return this.controlGroups.get(slot) ?? [];
   }
 
+  pruneDeadSelection(aliveUnitIds: ReadonlySet<number>): void {
+    let changed = false;
+    for (const id of Array.from(this.selectedIds)) {
+      if (!aliveUnitIds.has(id)) {
+        this.selectedIds.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) {
+      if (this.selectedIds.size === 0) {
+        this.cancelAttackMoveMode();
+      }
+      this.emitSelection();
+    }
+    if (this.inspectedEnemyUnitId !== null && !aliveUnitIds.has(this.inspectedEnemyUnitId)) {
+      this.inspectedEnemyUnitId = null;
+      this.callbacks.onInspectedEnemyUnitChange(null);
+    }
+  }
+
   startBuildPlacement(buildingType: BuildingType): void {
+    this.cancelAttackMoveMode();
     if (this.placementBuildingType !== buildingType) {
       this.placementBuildingType = buildingType;
       this.callbacks.onPlacementModeChange(buildingType);
@@ -139,6 +178,22 @@ export class SelectionController {
     }
   }
 
+  startAttackMoveMode(): void {
+    if (this.selectedIds.size === 0) return;
+    this.cancelBuildPlacement();
+    if (!this.attackMoveMode) {
+      this.attackMoveMode = true;
+      this.callbacks.onAttackMoveModeChange(true);
+    }
+  }
+
+  cancelAttackMoveMode(): void {
+    if (this.attackMoveMode) {
+      this.attackMoveMode = false;
+      this.callbacks.onAttackMoveModeChange(false);
+    }
+  }
+
   selectBuilding(buildingId: number | null): void {
     if (buildingId !== null && this.selectedIds.size > 0) {
       this.selectedIds.clear();
@@ -148,7 +203,12 @@ export class SelectionController {
       this.selectedResourceId = null;
       this.callbacks.onSelectedResourceChange(null);
     }
+    if (buildingId !== null && this.inspectedEnemyUnitId !== null) {
+      this.inspectedEnemyUnitId = null;
+      this.callbacks.onInspectedEnemyUnitChange(null);
+    }
     this.cancelBuildPlacement();
+    this.cancelAttackMoveMode();
     if (this.selectedBuildingId !== buildingId) {
       this.selectedBuildingId = buildingId;
       this.callbacks.onSelectedBuildingChange(buildingId);
@@ -164,15 +224,42 @@ export class SelectionController {
       this.selectedBuildingId = null;
       this.callbacks.onSelectedBuildingChange(null);
     }
+    if (resourceId !== null && this.inspectedEnemyUnitId !== null) {
+      this.inspectedEnemyUnitId = null;
+      this.callbacks.onInspectedEnemyUnitChange(null);
+    }
     this.cancelBuildPlacement();
+    this.cancelAttackMoveMode();
     if (this.selectedResourceId !== resourceId) {
       this.selectedResourceId = resourceId;
       this.callbacks.onSelectedResourceChange(resourceId);
     }
   }
 
+  selectInspectedEnemyUnit(unitId: number | null): void {
+    if (unitId !== null && this.selectedIds.size > 0) {
+      this.selectedIds.clear();
+      this.emitSelection();
+    }
+    if (unitId !== null && this.selectedBuildingId !== null) {
+      this.selectedBuildingId = null;
+      this.callbacks.onSelectedBuildingChange(null);
+    }
+    if (unitId !== null && this.selectedResourceId !== null) {
+      this.selectedResourceId = null;
+      this.callbacks.onSelectedResourceChange(null);
+    }
+    this.cancelBuildPlacement();
+    this.cancelAttackMoveMode();
+    if (this.inspectedEnemyUnitId !== unitId) {
+      this.inspectedEnemyUnitId = unitId;
+      this.callbacks.onInspectedEnemyUnitChange(unitId);
+    }
+  }
+
   clearSelection(): void {
     this.cancelBuildPlacement();
+    this.cancelAttackMoveMode();
     if (this.selectedIds.size > 0) {
       this.selectedIds.clear();
       this.emitSelection();
@@ -184,6 +271,10 @@ export class SelectionController {
     if (this.selectedResourceId !== null) {
       this.selectedResourceId = null;
       this.callbacks.onSelectedResourceChange(null);
+    }
+    if (this.inspectedEnemyUnitId !== null) {
+      this.inspectedEnemyUnitId = null;
+      this.callbacks.onInspectedEnemyUnitChange(null);
     }
   }
 
@@ -211,13 +302,47 @@ export class SelectionController {
     };
   }
 
+  private pickUnitAtScreen(
+    sx: number,
+    sy: number,
+    view: CameraView,
+    ownerFilter: 'own' | 'enemy'
+  ): Unit | null {
+    const units = this.callbacks.getUnits();
+    let bestUnit: Unit | null = null;
+    let bestScore = Infinity;
+    const pickRadius = SELECTION_CONFIG.pickRadiusPx * Math.max(0.75, Math.min(1.5, view.zoom));
+
+    for (const unit of units) {
+      const isOwn = unit.playerId === this.playerId;
+      if (ownerFilter === 'own' && !isOwn) continue;
+      if (ownerFilter === 'enemy' && isOwn) continue;
+      const anchor = this.getUnitScreenAnchor(unit, view);
+      const world = gridToWorld(unit.x, unit.y, ISO_CONFIG);
+      const feet = worldToScreen(world.wx, world.wy, view);
+      const dist = Math.min(
+        Math.hypot(sx - anchor.sx, sy - anchor.sy),
+        Math.hypot(sx - feet.sx, sy - feet.sy)
+      );
+      if (dist <= pickRadius && dist < bestScore) {
+        bestScore = dist;
+        bestUnit = unit;
+      }
+    }
+    return bestUnit;
+  }
+
   private readonly onCanvasPointerDown = (event: PointerEvent): void => {
     const pt = this.getCanvasPoint(event.clientX, event.clientY);
 
-    // Right-click: cancel build placement OR issue contextual unit/building order
+    // Right-click: cancel active modes OR issue contextual unit/building order
     if (event.button === 2) {
       if (this.placementBuildingType !== null) {
         this.cancelBuildPlacement();
+        return;
+      }
+      if (this.attackMoveMode) {
+        this.cancelAttackMoveMode();
         return;
       }
 
@@ -232,11 +357,13 @@ export class SelectionController {
       const markerWorld = gridToWorld(clampedGrid.x, clampedGrid.y, ISO_CONFIG);
 
       if (this.selectedIds.size > 0) {
+        const enemyUnit = this.pickUnitAtScreen(pt.sx, pt.sy, view, 'enemy');
         this.callbacks.onRightClickOrder(
           Array.from(this.selectedIds),
           clampedGrid,
           tile,
-          markerWorld
+          markerWorld,
+          enemyUnit?.id ?? null
         );
         return;
       }
@@ -249,6 +376,26 @@ export class SelectionController {
           markerWorld
         );
       }
+      return;
+    }
+
+    // Left-click while in Attack-Move mode
+    if (
+      event.button === 0 &&
+      this.attackMoveMode &&
+      !this.callbacks.isSpaceHeld() &&
+      !this.callbacks.isCameraPanning()
+    ) {
+      const view = this.callbacks.getCameraView();
+      const world = screenToWorld(pt.sx, pt.sy, view);
+      const grid = worldToGrid(world.wx, world.wy, ISO_CONFIG);
+      const clampedGrid: GridPos = {
+        x: Math.max(0.5, Math.min(this.mapWidth - 0.5, grid.x)),
+        y: Math.max(0.5, Math.min(this.mapHeight - 0.5, grid.y)),
+      };
+      const markerWorld = gridToWorld(clampedGrid.x, clampedGrid.y, ISO_CONFIG);
+      this.callbacks.onAttackMoveOrder(Array.from(this.selectedIds), clampedGrid, markerWorld);
+      this.cancelAttackMoveMode();
       return;
     }
 
@@ -365,14 +512,24 @@ export class SelectionController {
     if (event.code === 'Escape') {
       if (this.placementBuildingType !== null) {
         this.cancelBuildPlacement();
+      } else if (this.attackMoveMode) {
+        this.cancelAttackMoveMode();
       } else {
         this.clearSelection();
       }
       return;
     }
 
+    if (event.code === 'KeyA') {
+      if (this.selectedIds.size > 0) {
+        this.startAttackMoveMode();
+      }
+      return;
+    }
+
     if (event.code === 'KeyS') {
       if (this.selectedIds.size > 0) {
+        this.cancelAttackMoveMode();
         this.callbacks.onIssueStop(Array.from(this.selectedIds));
       }
       return;
@@ -428,6 +585,7 @@ export class SelectionController {
     }
 
     this.cancelBuildPlacement();
+    this.cancelAttackMoveMode();
     if (this.selectedBuildingId !== null) {
       this.selectedBuildingId = null;
       this.callbacks.onSelectedBuildingChange(null);
@@ -435,6 +593,10 @@ export class SelectionController {
     if (this.selectedResourceId !== null) {
       this.selectedResourceId = null;
       this.callbacks.onSelectedResourceChange(null);
+    }
+    if (this.inspectedEnemyUnitId !== null) {
+      this.inspectedEnemyUnitId = null;
+      this.callbacks.onInspectedEnemyUnitChange(null);
     }
 
     this.selectedIds.clear();
@@ -473,15 +635,14 @@ export class SelectionController {
     return screen;
   }
 
-  private pickOwnBuilding(sx: number, sy: number, view: CameraView): Building | null {
+  private pickAnyBuilding(sx: number, sy: number, view: CameraView): Building | null {
     const directTile = screenToTile(sx, sy, view, this.mapWidth, this.mapHeight, ISO_CONFIG);
     if (directTile) {
       const b = this.callbacks.getBuildingAtTile(directTile.tx, directTile.ty);
-      if (b && b.playerId === this.playerId) {
+      if (b) {
         return b;
       }
     }
-    // Slight vertical roof-click fallback for tall 3D isometric structures
     const roofTile = screenToTile(
       sx,
       sy + 18 * view.zoom,
@@ -492,7 +653,7 @@ export class SelectionController {
     );
     if (roofTile) {
       const b = this.callbacks.getBuildingAtTile(roofTile.tx, roofTile.ty);
-      if (b && b.playerId === this.playerId && !b.walkable) {
+      if (b && !b.walkable) {
         return b;
       }
     }
@@ -507,7 +668,6 @@ export class SelectionController {
         return node;
       }
     }
-    // Slight vertical canopy/ore fallback for tall trees & mineral piles
     const tallTile = screenToTile(
       sx,
       sy + 10 * view.zoom,
@@ -528,28 +688,7 @@ export class SelectionController {
   private handleSingleClick(sx: number, sy: number, shiftHeld: boolean): void {
     const view = this.callbacks.getCameraView();
     const units = this.callbacks.getUnits();
-
-    let bestUnit: Unit | null = null;
-    let bestScore = Infinity;
-    const pickRadius = SELECTION_CONFIG.pickRadiusPx * Math.max(0.75, Math.min(1.5, view.zoom));
-
-    for (const unit of units) {
-      if (unit.playerId !== this.playerId) continue;
-      const anchor = this.getUnitScreenAnchor(unit, view);
-      const feet = worldToScreen(
-        gridToWorld(unit.x, unit.y, ISO_CONFIG).wx,
-        gridToWorld(unit.x, unit.y, ISO_CONFIG).wy,
-        view
-      );
-      const dist = Math.min(
-        Math.hypot(sx - anchor.sx, sy - anchor.sy),
-        Math.hypot(sx - feet.sx, sy - feet.sy)
-      );
-      if (dist <= pickRadius && dist < bestScore) {
-        bestScore = dist;
-        bestUnit = unit;
-      }
-    }
+    const bestUnit = this.pickUnitAtScreen(sx, sy, view, 'own');
 
     const tile = screenToTile(sx, sy, view, this.mapWidth, this.mapHeight, ISO_CONFIG);
     this.callbacks.onSelectTile(tile);
@@ -558,7 +697,13 @@ export class SelectionController {
       this.lastClickUnitId = null;
 
       if (!shiftHeld) {
-        const clickedBuilding = this.pickOwnBuilding(sx, sy, view);
+        const enemyUnit = this.pickUnitAtScreen(sx, sy, view, 'enemy');
+        if (enemyUnit) {
+          this.selectInspectedEnemyUnit(enemyUnit.id);
+          return;
+        }
+
+        const clickedBuilding = this.pickAnyBuilding(sx, sy, view);
         if (clickedBuilding) {
           this.selectBuilding(clickedBuilding.id);
           return;
@@ -570,23 +715,12 @@ export class SelectionController {
           return;
         }
 
-        if (this.selectedIds.size > 0) {
-          this.selectedIds.clear();
-          this.emitSelection();
-        }
-        if (this.selectedBuildingId !== null) {
-          this.selectedBuildingId = null;
-          this.callbacks.onSelectedBuildingChange(null);
-        }
-        if (this.selectedResourceId !== null) {
-          this.selectedResourceId = null;
-          this.callbacks.onSelectedResourceChange(null);
-        }
+        this.clearSelection();
       }
       return;
     }
 
-    // Selecting unit(s) clears building & resource selection
+    // Selecting own unit(s) clears building, resource & inspected enemy selection
     if (this.selectedBuildingId !== null) {
       this.selectedBuildingId = null;
       this.callbacks.onSelectedBuildingChange(null);
@@ -594,6 +728,10 @@ export class SelectionController {
     if (this.selectedResourceId !== null) {
       this.selectedResourceId = null;
       this.callbacks.onSelectedResourceChange(null);
+    }
+    if (this.inspectedEnemyUnitId !== null) {
+      this.inspectedEnemyUnitId = null;
+      this.callbacks.onInspectedEnemyUnitChange(null);
     }
 
     const now = performance.now();
@@ -672,6 +810,10 @@ export class SelectionController {
       if (this.selectedResourceId !== null) {
         this.selectedResourceId = null;
         this.callbacks.onSelectedResourceChange(null);
+      }
+      if (this.inspectedEnemyUnitId !== null) {
+        this.inspectedEnemyUnitId = null;
+        this.callbacks.onInspectedEnemyUnitChange(null);
       }
     }
 

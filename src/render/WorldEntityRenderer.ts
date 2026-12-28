@@ -553,7 +553,8 @@ export class WorldEntityRenderer {
     );
     const left = gridToWorld(building.tx, building.ty + building.height, ISO_CONFIG);
 
-    og.lineStyle(2.4, 0x55efc4, 0.95);
+    const outlineColor = building.playerId === 0 ? 0x55efc4 : 0xff6b6b;
+    og.lineStyle(2.4, outlineColor, 0.95);
     og.beginPath();
     og.moveTo(top.wx, top.wy);
     og.lineTo(right.wx, right.wy);

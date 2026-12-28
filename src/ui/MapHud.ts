@@ -1,4 +1,11 @@
-import type { Building, NotificationCode, PopulationInfo, ResourceNode, Unit } from '../core';
+import type {
+  Building,
+  MatchOutcome,
+  NotificationCode,
+  PopulationInfo,
+  ResourceNode,
+  Unit,
+} from '../core';
 import { BUILDING_CONFIG } from '../data/buildings';
 import { SIMULATION_CONFIG } from '../data/config';
 import { DEFAULT_LOCALE, t, type Locale, type TranslationKey } from '../data/i18n';
@@ -16,6 +23,8 @@ export interface MapHudCallbacks {
   readonly onSpeedUp: () => void;
   readonly onSpeedDown: () => void;
   readonly onSpeedCycle: () => void;
+  readonly onSurrender: () => void;
+  readonly onPlayAgain: () => void;
 }
 
 export class MapHud {
@@ -25,6 +34,8 @@ export class MapHud {
   private selectedUnits: readonly Unit[] = [];
   private selectedBuilding: Building | null = null;
   private selectedResource: ResourceNode | null = null;
+  private inspectedEnemyUnit: Unit | null = null;
+  private matchOutcome: MatchOutcome = { status: 'playing', winner: null, reason: null };
   private hoverInfo: HoverTileInfo = {
     tile: null,
     terrain: null,
@@ -64,11 +75,17 @@ export class MapHud {
   private readonly edgeScrollButton: HTMLButtonElement | null;
   private readonly fullscreenButton: HTMLButtonElement | null;
   private readonly resetCameraButton: HTMLButtonElement | null;
+  private readonly surrenderButton: HTMLButtonElement | null;
   private readonly zoomInButton: HTMLButtonElement | null;
   private readonly zoomOutButton: HTMLButtonElement | null;
   private readonly speedUpButton: HTMLButtonElement | null;
   private readonly speedDownButton: HTMLButtonElement | null;
   private readonly speedCycleButton: HTMLButtonElement | null;
+
+  private readonly matchModalEl: HTMLElement | null;
+  private readonly matchTitleEl: HTMLElement | null;
+  private readonly matchReasonEl: HTMLElement | null;
+  private readonly playAgainButton: HTMLButtonElement | null;
 
   constructor(callbacks: MapHudCallbacks) {
     this.woodLabelEl = document.getElementById('res-wood-label');
@@ -97,21 +114,29 @@ export class MapHud {
     this.edgeScrollButton = document.getElementById('edge-scroll-toggle') as HTMLButtonElement | null;
     this.fullscreenButton = document.getElementById('fullscreen-btn') as HTMLButtonElement | null;
     this.resetCameraButton = document.getElementById('reset-camera-btn') as HTMLButtonElement | null;
+    this.surrenderButton = document.getElementById('surrender-btn') as HTMLButtonElement | null;
     this.zoomInButton = document.getElementById('zoom-in-btn') as HTMLButtonElement | null;
     this.zoomOutButton = document.getElementById('zoom-out-btn') as HTMLButtonElement | null;
     this.speedUpButton = document.getElementById('speed-up-btn') as HTMLButtonElement | null;
     this.speedDownButton = document.getElementById('speed-down-btn') as HTMLButtonElement | null;
     this.speedCycleButton = document.getElementById('speed-cycle-btn') as HTMLButtonElement | null;
 
+    this.matchModalEl = document.getElementById('match-result-modal');
+    this.matchTitleEl = document.getElementById('match-result-title');
+    this.matchReasonEl = document.getElementById('match-result-reason');
+    this.playAgainButton = document.getElementById('play-again-btn') as HTMLButtonElement | null;
+
     this.localeButton?.addEventListener('click', callbacks.onToggleLocale);
     this.edgeScrollButton?.addEventListener('click', callbacks.onToggleEdgeScroll);
     this.fullscreenButton?.addEventListener('click', callbacks.onToggleFullscreen);
     this.resetCameraButton?.addEventListener('click', callbacks.onResetCamera);
+    this.surrenderButton?.addEventListener('click', callbacks.onSurrender);
     this.zoomInButton?.addEventListener('click', callbacks.onZoomIn);
     this.zoomOutButton?.addEventListener('click', callbacks.onZoomOut);
     this.speedUpButton?.addEventListener('click', callbacks.onSpeedUp);
     this.speedDownButton?.addEventListener('click', callbacks.onSpeedDown);
     this.speedCycleButton?.addEventListener('click', callbacks.onSpeedCycle);
+    this.playAgainButton?.addEventListener('click', callbacks.onPlayAgain);
 
     this.render();
   }
@@ -146,6 +171,16 @@ export class MapHud {
   setSelectedResource(resource: ResourceNode | null): void {
     this.selectedResource = resource;
     this.renderSelectionSummary();
+  }
+
+  setInspectedEnemyUnit(unit: Unit | null): void {
+    this.inspectedEnemyUnit = unit;
+    this.renderSelectionSummary();
+  }
+
+  setMatchOutcome(outcome: MatchOutcome): void {
+    this.matchOutcome = outcome;
+    this.renderMatchModal();
   }
 
   showNotification(code: NotificationCode): void {
@@ -214,6 +249,7 @@ export class MapHud {
     if (this.hintEl) this.hintEl.textContent = t('controlsHint', this.locale);
     if (this.localeButton) this.localeButton.textContent = t('languageToggle', this.locale);
     if (this.resetCameraButton) this.resetCameraButton.textContent = t('resetCamera', this.locale);
+    if (this.surrenderButton) this.surrenderButton.textContent = t('surrenderBtn', this.locale);
 
     this.renderResources();
     this.renderPopulation();
@@ -222,6 +258,7 @@ export class MapHud {
     this.renderCamera();
     this.renderSpeed();
     this.renderFullscreen();
+    this.renderMatchModal();
   }
 
   private renderResources(): void {
@@ -253,10 +290,18 @@ export class MapHud {
     }
 
     if (this.selectedBuilding) {
-      this.unitsValueEl.textContent = t(
-        `building_${this.selectedBuilding.type}` as TranslationKey,
-        this.locale
-      );
+      const label = t(`building_${this.selectedBuilding.type}` as TranslationKey, this.locale);
+      if (this.selectedBuilding.playerId !== 0) {
+        this.unitsValueEl.textContent = `${label} (${t('panelEnemyTag', this.locale)})`;
+      } else {
+        this.unitsValueEl.textContent = label;
+      }
+      return;
+    }
+
+    if (this.inspectedEnemyUnit) {
+      const label = t(`unit_${this.inspectedEnemyUnit.type}` as TranslationKey, this.locale);
+      this.unitsValueEl.textContent = `${label} (${t('panelEnemyTag', this.locale)})`;
       return;
     }
 
@@ -267,6 +312,37 @@ export class MapHud {
     }
 
     this.unitsValueEl.textContent = t('noUnitsSelected', this.locale);
+  }
+
+  private renderMatchModal(): void {
+    if (!this.matchModalEl) return;
+    const ended = this.matchOutcome.status === 'ended';
+    this.matchModalEl.dataset.visible = String(ended);
+    if (this.surrenderButton) {
+      this.surrenderButton.disabled = ended;
+    }
+    if (!ended) return;
+
+    const isVictory = this.matchOutcome.winner === 0;
+    this.matchModalEl.dataset.result = isVictory ? 'victory' : 'defeat';
+
+    if (this.matchTitleEl) {
+      this.matchTitleEl.textContent = t(isVictory ? 'victoryTitle' : 'defeatTitle', this.locale);
+    }
+    if (this.matchReasonEl) {
+      let reasonKey: TranslationKey;
+      if (isVictory) {
+        reasonKey = 'victoryReasonTc';
+      } else if (this.matchOutcome.reason === 'surrender') {
+        reasonKey = 'defeatReasonSurrender';
+      } else {
+        reasonKey = 'defeatReasonTc';
+      }
+      this.matchReasonEl.textContent = t(reasonKey, this.locale);
+    }
+    if (this.playAgainButton) {
+      this.playAgainButton.textContent = t('playAgainBtn', this.locale);
+    }
   }
 
   private renderHover(): void {

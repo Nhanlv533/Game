@@ -1,4 +1,5 @@
 import { BUILDING_CONFIG, BUILDING_STATS, type BuildingType } from '../data/buildings';
+import { COMBAT_CONFIG, computeUnitDamage, TOWER_COMBAT_STATS } from '../data/combat';
 import { MOVEMENT_CONFIG, SIMULATION_CONFIG } from '../data/config';
 import {
   createEmptyResourcePool,
@@ -21,7 +22,13 @@ import {
 } from './building';
 import { computeFormationTargets } from './formation';
 import type { GameMap } from './map';
-import { findPath, hasClearLineOfSight } from './pathfinding';
+import { findNearestPassableTile, findPath, hasClearLineOfSight } from './pathfinding';
+import {
+  createProjectile,
+  distancePointToSegment,
+  segmentIntersectsBuilding,
+  type Projectile,
+} from './projectile';
 import {
   createResourceNode,
   distanceToResourceAABB,
@@ -34,6 +41,7 @@ import type {
   Command,
   GameNotification,
   GridPos,
+  MatchOutcome,
   NotificationCode,
   PlayerId,
   TilePos,
@@ -46,20 +54,27 @@ type WalkingUnitState =
   | 'returning_resource'
   | 'moving_to_build'
   | 'moving_to_repair'
-  | 'moving_to_farm';
+  | 'moving_to_farm'
+  | 'attacking'
+  | 'attack_moving';
 
 function clampFloat(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function isWalkingState(state: UnitState): boolean {
+function isUnitWalking(unit: Unit): boolean {
+  const s = unit.state;
+  if (s === 'attacking') {
+    return unit.path.length > 0;
+  }
   return (
-    state === 'moving' ||
-    state === 'moving_to_resource' ||
-    state === 'returning_resource' ||
-    state === 'moving_to_build' ||
-    state === 'moving_to_repair' ||
-    state === 'moving_to_farm'
+    s === 'moving' ||
+    s === 'moving_to_resource' ||
+    s === 'returning_resource' ||
+    s === 'moving_to_build' ||
+    s === 'moving_to_repair' ||
+    s === 'moving_to_farm' ||
+    s === 'attack_moving'
   );
 }
 
@@ -101,6 +116,7 @@ export class GameWorld {
   private readonly resources: ResourceNode[] = [];
   private readonly resourceById = new Map<number, ResourceNode>();
   private readonly resourceByTile = new Map<number, ResourceNode>();
+  private readonly projectiles: Projectile[] = [];
   private readonly commandQueue: Command[] = [];
   private readonly notifications: GameNotification[] = [];
 
@@ -116,9 +132,16 @@ export class GameWorld {
   private readonly spentResources: ResourcePool = createEmptyResourcePool();
   private readonly farmGeneratedResources: ResourcePool = createEmptyResourcePool();
 
+  private matchOutcome: MatchOutcome = {
+    status: 'playing',
+    winner: null,
+    reason: null,
+  };
+
   private nextUnitId = 1;
   private nextBuildingId = 1;
   private nextResourceId = 1;
+  private nextProjectileId = 1;
   private tick = 0;
 
   constructor(map: GameMap, seed: number = map.seed) {
@@ -128,6 +151,14 @@ export class GameWorld {
 
   getTick(): number {
     return this.tick;
+  }
+
+  getMatchOutcome(): MatchOutcome {
+    return this.matchOutcome;
+  }
+
+  getProjectiles(): readonly Projectile[] {
+    return this.projectiles;
   }
 
   getUnits(): readonly Unit[] {
@@ -507,6 +538,8 @@ export class GameWorld {
       this.farmGeneratedResources[type] = 0;
     }
     this.notifications.length = 0;
+    this.projectiles.length = 0;
+    this.matchOutcome = { status: 'playing', winner: null, reason: null };
 
     // 1. Place symmetric 3x3 Town Centers centered on spawns[0] and spawns[1]
     const tc0 = this.addBuilding(0, 'town_center', this.map.spawns[0].tx - 1, this.map.spawns[0].ty - 1, true);
@@ -618,12 +651,29 @@ export class GameWorld {
 
   /** Executes one fixed simulation tick (default dtSec = 1 / 20 = 0.05s). */
   step(dtSec: number = 1 / SIMULATION_CONFIG.tickRate): void {
+    if (this.matchOutcome.status === 'ended') {
+      return;
+    }
+
     this.tick += 1;
 
     this.processCommands();
+    if (this.matchOutcome.status !== 'playing') {
+      return;
+    }
+
     this.updateConstructionAndRepair(dtSec);
     this.updateEconomyStates(dtSec);
     this.updateTrainingQueues(dtSec);
+    this.updateCombat(dtSec);
+    if (this.matchOutcome.status !== 'playing') {
+      return;
+    }
+    this.updateTowerCombat(dtSec);
+    this.updateProjectiles(dtSec);
+    if (this.matchOutcome.status !== 'playing') {
+      return;
+    }
     this.updateUnits(dtSec);
   }
 
@@ -650,9 +700,23 @@ export class GameWorld {
 
     const batch = this.commandQueue.splice(0, this.commandQueue.length);
     for (const cmd of batch) {
+      if (this.matchOutcome.status === 'ended') {
+        break;
+      }
       switch (cmd.type) {
         case 'move':
           this.handleMoveCommand(cmd.playerId, cmd.unitIds, cmd.target);
+          break;
+        case 'attackMove':
+          this.handleAttackMoveCommand(cmd.playerId, cmd.unitIds, cmd.target);
+          break;
+        case 'attack':
+          this.handleAttackCommand(
+            cmd.playerId,
+            cmd.unitIds,
+            cmd.targetUnitId,
+            cmd.targetBuildingId
+          );
           break;
         case 'stop':
           this.handleStopCommand(cmd.playerId, cmd.unitIds);
@@ -698,6 +762,9 @@ export class GameWorld {
             cmd.resourceId ?? null
           );
           break;
+        case 'surrender':
+          this.handleSurrenderCommand(cmd.playerId);
+          break;
         default:
           break;
       }
@@ -722,7 +789,7 @@ export class GameWorld {
     const occupied = new Set<number>();
     const width = this.map.width;
     for (const u of this.units) {
-      if (excludeIds.has(u.id) || isWalkingState(u.state)) {
+      if (excludeIds.has(u.id) || isUnitWalking(u)) {
         continue;
       }
       const tx = Math.floor(u.x);
@@ -753,11 +820,660 @@ export class GameWorld {
     // IMPORTANT: Keep carryType and carryAmount intact when interrupted!
   }
 
+  private clearCombatIntent(unit: Unit): void {
+    unit.targetUnitId = null;
+    unit.attackMoveTarget = null;
+    unit.isExplicitTarget = false;
+    unit.chaseOrigin = null;
+    unit.chaseRepathTicks = 0;
+  }
+
   private clearWorkIntent(unit: Unit): void {
     this.clearGatherIntent(unit);
     this.releaseFarmAssignment(unit);
     unit.targetBuildingId = null;
     unit.queuedBuildIds = [];
+    this.clearCombatIntent(unit);
+  }
+
+  private handleSurrenderCommand(playerId: PlayerId): void {
+    if (this.matchOutcome.status !== 'playing') {
+      return;
+    }
+    this.matchOutcome = {
+      status: 'ended',
+      winner: playerId === 0 ? 1 : 0,
+      reason: 'surrender',
+    };
+  }
+
+  private handleAttackMoveCommand(
+    playerId: PlayerId,
+    unitIds: readonly number[],
+    target: GridPos
+  ): void {
+    if (!Number.isFinite(target.x) || !Number.isFinite(target.y)) {
+      return;
+    }
+    const owned = this.collectOwnedUnits(playerId, unitIds);
+    if (owned.length === 0) {
+      return;
+    }
+
+    const commandedIds = new Set(owned.map((u) => u.id));
+    const occupiedIdleTiles = this.collectOccupiedStationaryTiles(commandedIds);
+    let sumX = 0;
+    let sumY = 0;
+    for (const u of owned) {
+      sumX += u.x;
+      sumY += u.y;
+    }
+    const centroid: GridPos = { x: sumX / owned.length, y: sumY / owned.length };
+    const slots = computeFormationTargets(
+      this.map,
+      target,
+      owned.length,
+      centroid,
+      occupiedIdleTiles
+    );
+    if (slots.length === 0) {
+      return;
+    }
+
+    const sortedUnits = [...owned].sort((a, b) => {
+      const da = (a.x - target.x) ** 2 + (a.y - target.y) ** 2;
+      const db = (b.x - target.x) ** 2 + (b.y - target.y) ** 2;
+      if (da !== db) return da - db;
+      return a.id - b.id;
+    });
+
+    for (let i = 0; i < sortedUnits.length; i += 1) {
+      const unit = sortedUnits[i]!;
+      const slot = slots[Math.min(i, slots.length - 1)]!;
+      this.clearWorkIntent(unit);
+      unit.attackMoveTarget = slot;
+      this.assignUnitPath(unit, slot, 'attack_moving', true);
+    }
+  }
+
+  private handleAttackCommand(
+    playerId: PlayerId,
+    unitIds: readonly number[],
+    targetUnitId?: number,
+    targetBuildingId?: number
+  ): void {
+    const owned = this.collectOwnedUnits(playerId, unitIds);
+    if (owned.length === 0) {
+      return;
+    }
+
+    if (targetUnitId !== undefined) {
+      const enemy = this.unitById.get(targetUnitId);
+      if (!enemy || enemy.playerId === playerId || enemy.hp <= 0) {
+        return;
+      }
+      for (const unit of owned) {
+        this.clearWorkIntent(unit);
+        unit.state = 'attacking';
+        unit.targetUnitId = enemy.id;
+        unit.isExplicitTarget = true;
+        unit.chaseRepathTicks = 0;
+        if (!this.isUnitInWeaponRange(unit, enemy)) {
+          this.assignCombatUnitApproach(unit, enemy);
+        } else {
+          unit.path = [];
+          unit.goal = null;
+        }
+      }
+      return;
+    }
+
+    if (targetBuildingId !== undefined) {
+      const enemyBuilding = this.buildingById.get(targetBuildingId);
+      if (!enemyBuilding || enemyBuilding.playerId === playerId || enemyBuilding.hp <= 0) {
+        return;
+      }
+      const claimed = new Set<number>();
+      const center = getBuildingCenter(enemyBuilding);
+      owned.sort((a, b) => {
+        const da = (a.x - center.x) ** 2 + (a.y - center.y) ** 2;
+        const db = (b.x - center.x) ** 2 + (b.y - center.y) ** 2;
+        return da - db;
+      });
+
+      for (const unit of owned) {
+        this.clearWorkIntent(unit);
+        unit.state = 'attacking';
+        unit.targetBuildingId = enemyBuilding.id;
+        unit.isExplicitTarget = true;
+        unit.chaseRepathTicks = 0;
+        if (!this.isBuildingInWeaponRange(unit, enemyBuilding)) {
+          const tile = this.assignCombatBuildingApproach(unit, enemyBuilding, claimed);
+          if (tile) {
+            claimed.add(tile.ty * this.map.width + tile.tx);
+          }
+        } else {
+          unit.path = [];
+          unit.goal = null;
+        }
+      }
+    }
+  }
+
+  private isUnitInWeaponRange(attacker: Unit, target: Unit): boolean {
+    const stats = UNIT_STATS[attacker.type];
+    const dist = Math.hypot(target.x - attacker.x, target.y - attacker.y);
+    if (stats.isRanged) {
+      return dist <= attacker.range + target.radius;
+    }
+    return dist <= attacker.radius + target.radius + COMBAT_CONFIG.meleeReachPadding;
+  }
+
+  private isBuildingInWeaponRange(attacker: Unit, target: Building): boolean {
+    const stats = UNIT_STATS[attacker.type];
+    const dist = distanceToBuildingAABB(attacker.x, attacker.y, target);
+    if (stats.isRanged) {
+      return dist <= attacker.range;
+    }
+    return dist <= attacker.radius + COMBAT_CONFIG.buildingMeleeReachPadding;
+  }
+
+  private findNearestEnemyTarget(
+    unit: Unit,
+    scanRadius: number
+  ): { readonly unit?: Unit; readonly building?: Building } | null {
+    let bestUnit: Unit | undefined;
+    let bestUnitDistSq = scanRadius * scanRadius;
+
+    for (const other of this.units) {
+      if (other.playerId === unit.playerId || other.hp <= 0) continue;
+      const distSq = (other.x - unit.x) ** 2 + (other.y - unit.y) ** 2;
+      if (distSq <= bestUnitDistSq) {
+        bestUnitDistSq = distSq;
+        bestUnit = other;
+      }
+    }
+    if (bestUnit) {
+      return { unit: bestUnit };
+    }
+
+    let bestBuilding: Building | undefined;
+    let bestBuildingDist = scanRadius;
+    for (const b of this.buildings) {
+      if (b.playerId === unit.playerId || b.hp <= 0) continue;
+      const dist = distanceToBuildingAABB(unit.x, unit.y, b);
+      if (dist <= bestBuildingDist) {
+        bestBuildingDist = dist;
+        bestBuilding = b;
+      }
+    }
+    if (bestBuilding) {
+      return { building: bestBuilding };
+    }
+
+    return null;
+  }
+
+  private assignCombatUnitApproach(unit: Unit, target: Unit): void {
+    const tx = Math.floor(target.x);
+    const ty = Math.floor(target.y);
+    let dest: GridPos = { x: target.x, y: target.y };
+    if (!this.map.isPassable(tx, ty)) {
+      const nearest = findNearestPassableTile(this.map, tx, ty);
+      if (!nearest) return;
+      dest = { x: nearest.tx + 0.5, y: nearest.ty + 0.5 };
+    }
+    this.assignUnitPath(unit, dest, 'attacking', false);
+  }
+
+  private assignCombatBuildingApproach(
+    unit: Unit,
+    building: Building,
+    claimedTiles?: ReadonlySet<number>
+  ): TilePos | null {
+    const stats = UNIT_STATS[unit.type];
+    if (stats.isRanged) {
+      // Ranged units walk toward building center until within weapon range
+      const perimeter = getBuildingPerimeterTiles(this.map, building);
+      perimeter.sort((a, b) => {
+        const da = (a.tx + 0.5 - unit.x) ** 2 + (a.ty + 0.5 - unit.y) ** 2;
+        const db = (b.tx + 0.5 - unit.x) ** 2 + (b.ty + 0.5 - unit.y) ** 2;
+        return da - db;
+      });
+      for (const tile of perimeter) {
+        if (this.assignUnitPath(unit, { x: tile.tx + 0.5, y: tile.ty + 0.5 }, 'attacking', false)) {
+          return tile;
+        }
+      }
+      return null;
+    }
+
+    const perimeter = getBuildingPerimeterTiles(this.map, building);
+    if (perimeter.length === 0) {
+      return null;
+    }
+
+    const occupied = claimedTiles ?? this.collectOccupiedStationaryTiles(new Set([unit.id]));
+    perimeter.sort((a, b) => {
+      const aOcc = occupied.has(a.ty * this.map.width + a.tx) ? 1 : 0;
+      const bOcc = occupied.has(b.ty * this.map.width + b.tx) ? 1 : 0;
+      if (aOcc !== bOcc) return aOcc - bOcc;
+      const da = (a.tx + 0.5 - unit.x) ** 2 + (a.ty + 0.5 - unit.y) ** 2;
+      const db = (b.tx + 0.5 - unit.x) ** 2 + (b.ty + 0.5 - unit.y) ** 2;
+      return da - db;
+    });
+
+    for (const tile of perimeter) {
+      const clampedX = Math.max(building.tx, Math.min(building.tx + building.width - 1, tile.tx));
+      const clampedY = Math.max(building.ty, Math.min(building.ty + building.height - 1, tile.ty));
+      const ox = Math.sign(clampedX - tile.tx) * 0.15;
+      const oy = Math.sign(clampedY - tile.ty) * 0.15;
+      const goal: GridPos = { x: tile.tx + 0.5 + ox, y: tile.ty + 0.5 + oy };
+      if (this.assignUnitPath(unit, goal, 'attacking', false)) {
+        return tile;
+      }
+    }
+    return null;
+  }
+
+  private resumeOrStopAfterCombat(unit: Unit): void {
+    unit.targetUnitId = null;
+    unit.targetBuildingId = null;
+    unit.isExplicitTarget = false;
+    unit.chaseRepathTicks = 0;
+
+    // Combat units immediately check for another enemy in aggroRange before resuming
+    if (unit.type !== 'villager') {
+      const next = this.findNearestEnemyTarget(unit, COMBAT_CONFIG.aggroRange);
+      if (next) {
+        unit.state = 'attacking';
+        unit.targetUnitId = next.unit?.id ?? null;
+        unit.targetBuildingId = next.building?.id ?? null;
+        unit.isExplicitTarget = false;
+        return;
+      }
+    }
+
+    if (unit.attackMoveTarget) {
+      const dest = unit.attackMoveTarget;
+      if (!this.assignUnitPath(unit, dest, 'attack_moving', true)) {
+        unit.attackMoveTarget = null;
+        this.stopUnit(unit);
+      }
+      return;
+    }
+
+    unit.chaseOrigin = null;
+    this.stopUnit(unit);
+  }
+
+  private updateCombat(dtSec: number): void {
+    // Iterate over a snapshot because units may die and be removed mid-loop
+    const snapshot = [...this.units];
+
+    for (const unit of snapshot) {
+      if (unit.hp <= 0 || !this.unitById.has(unit.id)) {
+        continue;
+      }
+
+      if (unit.attackCooldown > 0) {
+        unit.attackCooldown = Math.max(0, unit.attackCooldown - dtSec);
+      }
+      if (unit.attackFlashTicks > 0) {
+        unit.attackFlashTicks -= 1;
+        if (unit.attackFlashTicks === 0) {
+          unit.attackFlashTarget = null;
+        }
+      }
+
+      // 1. Idle combat units auto-acquire enemies in aggroRange (Villagers NEVER auto-aggro!)
+      if (unit.state === 'idle') {
+        if (unit.type !== 'villager') {
+          const found = this.findNearestEnemyTarget(unit, COMBAT_CONFIG.aggroRange);
+          if (found) {
+            unit.state = 'attacking';
+            unit.targetUnitId = found.unit?.id ?? null;
+            unit.targetBuildingId = found.building?.id ?? null;
+            unit.isExplicitTarget = false;
+            unit.chaseOrigin = { x: unit.x, y: unit.y };
+            unit.chaseRepathTicks = 0;
+          }
+        }
+        continue;
+      }
+
+      // 2. Attack-moving combat units scan for enemies along the route
+      if (unit.state === 'attack_moving') {
+        if (unit.type !== 'villager') {
+          const found = this.findNearestEnemyTarget(unit, COMBAT_CONFIG.aggroRange);
+          if (found) {
+            unit.state = 'attacking';
+            unit.targetUnitId = found.unit?.id ?? null;
+            unit.targetBuildingId = found.building?.id ?? null;
+            unit.isExplicitTarget = false;
+            unit.chaseOrigin = { x: unit.x, y: unit.y };
+            unit.chaseRepathTicks = 0;
+          }
+        }
+        continue;
+      }
+
+      if (unit.state !== 'attacking') {
+        continue;
+      }
+
+      // 3. Auto-aggro leash check so idle defenders don't chase indefinitely across the map
+      if (!unit.isExplicitTarget && unit.chaseOrigin) {
+        const leashDist = Math.hypot(unit.x - unit.chaseOrigin.x, unit.y - unit.chaseOrigin.y);
+        if (leashDist > COMBAT_CONFIG.autoChaseLeashRange) {
+          unit.targetUnitId = null;
+          unit.targetBuildingId = null;
+          if (unit.attackMoveTarget) {
+            const dest = unit.attackMoveTarget;
+            unit.chaseOrigin = null;
+            this.assignUnitPath(unit, dest, 'attack_moving', true);
+          } else {
+            const origin = unit.chaseOrigin;
+            unit.chaseOrigin = null;
+            this.assignUnitPath(unit, origin, 'moving', true);
+          }
+          continue;
+        }
+      }
+
+      // 4. Resolve current target (enemy unit or enemy building)
+      let targetUnit: Unit | undefined;
+      if (unit.targetUnitId !== null) {
+        const candidate = this.unitById.get(unit.targetUnitId);
+        if (candidate && candidate.playerId !== unit.playerId && candidate.hp > 0) {
+          targetUnit = candidate;
+        }
+      }
+
+      let targetBuilding: Building | undefined;
+      if (!targetUnit && unit.targetBuildingId !== null) {
+        const candidate = this.buildingById.get(unit.targetBuildingId);
+        if (candidate && candidate.playerId !== unit.playerId && candidate.hp > 0) {
+          targetBuilding = candidate;
+        }
+      }
+
+      if (!targetUnit && !targetBuilding) {
+        this.resumeOrStopAfterCombat(unit);
+        continue;
+      }
+
+      const stats = UNIT_STATS[unit.type];
+
+      if (targetUnit) {
+        if (this.isUnitInWeaponRange(unit, targetUnit)) {
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.goal = null;
+          unit.vx = 0;
+          unit.vy = 0;
+
+          if (unit.attackCooldown <= 0) {
+            unit.attackCooldown = stats.attackIntervalSec;
+            if (stats.isRanged) {
+              this.spawnProjectile(
+                unit.playerId,
+                unit.type,
+                unit.attack,
+                unit.x,
+                unit.y,
+                targetUnit.x,
+                targetUnit.y,
+                COMBAT_CONFIG.archerProjectileSpeed,
+                unit.range + COMBAT_CONFIG.projectileRangeOvershoot
+              );
+            } else {
+              unit.attackFlashTicks = COMBAT_CONFIG.attackFlashTicks;
+              unit.attackFlashTarget = { x: targetUnit.x, y: targetUnit.y };
+              const dmg = computeUnitDamage(unit.attack, unit.type, targetUnit.type);
+              this.applyDamageToUnit(targetUnit, dmg);
+            }
+          }
+        } else {
+          if (unit.path.length === 0 || unit.chaseRepathTicks <= 0) {
+            unit.chaseRepathTicks = COMBAT_CONFIG.chaseRepathTicks;
+            this.assignCombatUnitApproach(unit, targetUnit);
+          } else {
+            unit.chaseRepathTicks -= 1;
+          }
+        }
+        continue;
+      }
+
+      if (targetBuilding) {
+        if (this.isBuildingInWeaponRange(unit, targetBuilding)) {
+          unit.path = [];
+          unit.pathIndex = 0;
+          unit.goal = null;
+          unit.vx = 0;
+          unit.vy = 0;
+
+          if (unit.attackCooldown <= 0) {
+            unit.attackCooldown = stats.attackIntervalSec;
+            const bCenter = getBuildingCenter(targetBuilding);
+            if (stats.isRanged) {
+              this.spawnProjectile(
+                unit.playerId,
+                unit.type,
+                unit.attack,
+                unit.x,
+                unit.y,
+                bCenter.x,
+                bCenter.y,
+                COMBAT_CONFIG.archerProjectileSpeed,
+                unit.range + COMBAT_CONFIG.projectileRangeOvershoot
+              );
+            } else {
+              unit.attackFlashTicks = COMBAT_CONFIG.attackFlashTicks;
+              unit.attackFlashTarget = bCenter;
+              this.applyDamageToBuilding(targetBuilding, unit.attack);
+            }
+          }
+        } else {
+          if (unit.path.length === 0 || unit.chaseRepathTicks <= 0) {
+            unit.chaseRepathTicks = COMBAT_CONFIG.chaseRepathTicks;
+            this.assignCombatBuildingApproach(unit, targetBuilding);
+          } else {
+            unit.chaseRepathTicks -= 1;
+          }
+        }
+      }
+    }
+  }
+
+  private updateTowerCombat(dtSec: number): void {
+    for (const building of this.buildings) {
+      if (building.type !== 'tower' || !building.isComplete || building.hp <= 0) {
+        continue;
+      }
+
+      if (building.attackCooldown > 0) {
+        building.attackCooldown = Math.max(0, building.attackCooldown - dtSec);
+      }
+      if (building.attackCooldown > 0) {
+        continue;
+      }
+
+      const center = getBuildingCenter(building);
+      const maxRangeSq = TOWER_COMBAT_STATS.range * TOWER_COMBAT_STATS.range;
+      let nearestEnemy: Unit | null = null;
+      let bestDistSq = maxRangeSq;
+
+      for (const u of this.units) {
+        if (u.playerId === building.playerId || u.hp <= 0) continue;
+        const distSq = (u.x - center.x) ** 2 + (u.y - center.y) ** 2;
+        if (distSq <= bestDistSq) {
+          bestDistSq = distSq;
+          nearestEnemy = u;
+        }
+      }
+
+      if (nearestEnemy) {
+        building.attackCooldown = TOWER_COMBAT_STATS.attackIntervalSec;
+        this.spawnProjectile(
+          building.playerId,
+          null,
+          TOWER_COMBAT_STATS.attack,
+          center.x,
+          center.y,
+          nearestEnemy.x,
+          nearestEnemy.y,
+          TOWER_COMBAT_STATS.projectileSpeed,
+          TOWER_COMBAT_STATS.range + COMBAT_CONFIG.projectileRangeOvershoot
+        );
+      }
+    }
+  }
+
+  private spawnProjectile(
+    playerId: PlayerId,
+    attackerUnitType: UnitType | null,
+    baseDamage: number,
+    startX: number,
+    startY: number,
+    targetX: number,
+    targetY: number,
+    speed: number,
+    maxDistance: number
+  ): Projectile {
+    const projectile = createProjectile(
+      this.nextProjectileId++,
+      playerId,
+      attackerUnitType,
+      baseDamage,
+      startX,
+      startY,
+      targetX,
+      targetY,
+      speed,
+      maxDistance,
+      COMBAT_CONFIG.projectileHitRadius
+    );
+    this.projectiles.push(projectile);
+    return projectile;
+  }
+
+  private updateProjectiles(dtSec: number): void {
+    for (let i = this.projectiles.length - 1; i >= 0; i -= 1) {
+      const p = this.projectiles[i]!;
+      const prevX = p.x;
+      const prevY = p.y;
+      const nextX = p.x + p.vx * dtSec;
+      const nextY = p.y + p.vy * dtSec;
+      const stepDist = p.speed * dtSec;
+
+      // 1. Check swept collision against enemy units (never hits allies!)
+      let hitUnit: Unit | null = null;
+      let bestDistFromStart = Infinity;
+      for (const u of this.units) {
+        if (u.playerId === p.playerId || u.hp <= 0) continue;
+        const dSeg = distancePointToSegment(u.x, u.y, prevX, prevY, nextX, nextY);
+        if (dSeg <= p.hitRadius + u.radius) {
+          const dStart = (u.x - prevX) ** 2 + (u.y - prevY) ** 2;
+          if (dStart < bestDistFromStart) {
+            bestDistFromStart = dStart;
+            hitUnit = u;
+          }
+        }
+      }
+
+      if (hitUnit) {
+        const dmg =
+          p.attackerUnitType !== null
+            ? computeUnitDamage(p.baseDamage, p.attackerUnitType, hitUnit.type)
+            : p.baseDamage;
+        this.applyDamageToUnit(hitUnit, dmg);
+        this.projectiles.splice(i, 1);
+        continue;
+      }
+
+      // 2. Check swept collision against enemy buildings
+      let hitBuilding: Building | null = null;
+      for (const b of this.buildings) {
+        if (b.playerId === p.playerId || b.hp <= 0) continue;
+        if (segmentIntersectsBuilding(prevX, prevY, nextX, nextY, b, p.hitRadius)) {
+          hitBuilding = b;
+          break;
+        }
+      }
+
+      if (hitBuilding) {
+        this.applyDamageToBuilding(hitBuilding, p.baseDamage);
+        this.projectiles.splice(i, 1);
+        continue;
+      }
+
+      p.x = nextX;
+      p.y = nextY;
+      p.traveled += stepDist;
+
+      if (
+        p.traveled >= p.maxDistance ||
+        p.x < 0 ||
+        p.y < 0 ||
+        p.x > this.map.width ||
+        p.y > this.map.height
+      ) {
+        this.projectiles.splice(i, 1);
+      }
+    }
+  }
+
+  private applyDamageToUnit(unit: Unit, damage: number): void {
+    if (damage <= 0 || unit.hp <= 0) {
+      return;
+    }
+    unit.hp -= damage;
+    if (unit.hp <= 0) {
+      unit.hp = 0;
+      this.removeUnit(unit);
+    }
+  }
+
+  private removeUnit(unit: Unit): void {
+    this.releaseFarmAssignment(unit);
+    const idx = this.units.indexOf(unit);
+    if (idx !== -1) {
+      this.units.splice(idx, 1);
+    }
+    this.unitById.delete(unit.id);
+
+    for (const u of this.units) {
+      if (u.targetUnitId === unit.id) {
+        u.targetUnitId = null;
+      }
+    }
+  }
+
+  private applyDamageToBuilding(building: Building, damage: number): void {
+    if (damage <= 0 || building.hp <= 0) {
+      return;
+    }
+    building.hp -= damage;
+    if (building.hp <= 0) {
+      building.hp = 0;
+      const wasCompletedTc = building.type === 'town_center' && building.isComplete;
+      const loserId = building.playerId;
+      this.removeBuilding(building);
+
+      if (wasCompletedTc && this.matchOutcome.status === 'playing') {
+        const remainingCompletedTcs = this.buildings.some(
+          (b) => b.playerId === loserId && b.type === 'town_center' && b.isComplete && b.hp > 0
+        );
+        if (!remainingCompletedTcs) {
+          this.matchOutcome = {
+            status: 'ended',
+            winner: loserId === 0 ? 1 : 0,
+            reason: 'town_center_destroyed',
+          };
+        }
+      }
+    }
   }
 
   private handleMoveCommand(
@@ -2183,6 +2899,20 @@ export class GameWorld {
       case 'moving':
         this.stopUnit(unit);
         break;
+      case 'attack_moving':
+        unit.attackMoveTarget = null;
+        this.stopUnit(unit);
+        break;
+      case 'attacking':
+        // Reached chase destination; clear path so updateCombat evaluates weapon range or repaths
+        unit.path = [];
+        unit.pathIndex = 0;
+        unit.goal = null;
+        unit.vx = 0;
+        unit.vy = 0;
+        unit.noProgressTicks = 0;
+        unit.chaseRepathTicks = 0;
+        break;
       case 'moving_to_resource':
         this.handleGatherApproachArrival(unit);
         break;
@@ -2215,7 +2945,7 @@ export class GameWorld {
 
     for (let i = 0; i < count; i += 1) {
       const unit = this.units[i]!;
-      if (!isWalkingState(unit.state) || unit.path.length === 0) {
+      if (!isUnitWalking(unit) || unit.path.length === 0) {
         unit.vx = 0;
         unit.vy = 0;
         continue;
@@ -2303,7 +3033,7 @@ export class GameWorld {
 
     for (let i = 0; i < count; i += 1) {
       const a = this.units[i]!;
-      const aWalk = isWalkingState(a.state);
+      const aWalk = isUnitWalking(a);
       const cx = Math.floor(a.x / cellSize);
       const cy = Math.floor(a.y / cellSize);
 
@@ -2315,7 +3045,7 @@ export class GameWorld {
           for (const j of bucket) {
             if (j <= i) continue;
             const b = this.units[j]!;
-            const bWalk = isWalkingState(b.state);
+            const bWalk = isUnitWalking(b);
 
             const dx = b.x - a.x;
             const dy = b.y - a.y;
@@ -2425,7 +3155,7 @@ export class GameWorld {
       if (totalDx !== 0 || totalDy !== 0) {
         let clampedDx = totalDx;
         let clampedDy = totalDy;
-        if (isWalkingState(unit.state)) {
+        if (isUnitWalking(unit)) {
           const maxStep = unit.speed * dtSec * 1.45 + maxPush;
           const mag = Math.hypot(clampedDx, clampedDy);
           if (mag > maxStep) {
@@ -2446,7 +3176,7 @@ export class GameWorld {
     // 4. Update monotonic stuck/settle/arrival state after final resolved positions
     for (let i = 0; i < count; i += 1) {
       const unit = this.units[i]!;
-      if (!isWalkingState(unit.state) || !unit.goal || unit.path.length === 0) {
+      if (!isUnitWalking(unit) || !unit.goal || unit.path.length === 0) {
         continue;
       }
 
@@ -2552,8 +3282,8 @@ export class GameWorld {
               }
 
               const overlap = minDist - dist;
-              const aWalk = isWalkingState(a.state);
-              const bWalk = isWalkingState(b.state);
+              const aWalk = isUnitWalking(a);
+              const bWalk = isUnitWalking(b);
               let wA = 0.5;
               let wB = 0.5;
               if (aWalk && !bWalk) {
@@ -2813,7 +3543,45 @@ export class GameWorld {
       return;
     }
 
-    // Standard 'moving' command blocked by stationary crowd
+    if (unit.state === 'attacking') {
+      if (unit.targetBuildingId !== null) {
+        const b = this.buildingById.get(unit.targetBuildingId);
+        if (b && b.hp > 0) {
+          if (this.isBuildingInWeaponRange(unit, b)) {
+            unit.path = [];
+            unit.goal = null;
+            return;
+          }
+          if (unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+            unit.repathAttempts += 1;
+            this.assignCombatBuildingApproach(unit, b);
+            return;
+          }
+        }
+      } else if (unit.targetUnitId !== null) {
+        const target = this.unitById.get(unit.targetUnitId);
+        if (target && target.hp > 0) {
+          if (this.isUnitInWeaponRange(unit, target)) {
+            unit.path = [];
+            unit.goal = null;
+            return;
+          }
+          if (unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+            unit.repathAttempts += 1;
+            this.assignCombatUnitApproach(unit, target);
+            return;
+          }
+        }
+      }
+      unit.path = [];
+      unit.goal = null;
+      unit.noProgressTicks = 0;
+      return;
+    }
+
+    // Standard 'moving' or 'attack_moving' command blocked by stationary crowd
+    const moveState: 'moving' | 'attack_moving' =
+      unit.state === 'attack_moving' ? 'attack_moving' : 'moving';
     if (
       distGoal > MOVEMENT_CONFIG.crowdSettleRadius &&
       unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts &&
@@ -2830,11 +3598,13 @@ export class GameWorld {
       const altGoal = altSlots[0];
       unit.repathAttempts += 1;
       if (altGoal && Math.hypot(altGoal.x - unit.goal.x, altGoal.y - unit.goal.y) > 0.4) {
-        this.assignUnitPath(unit, altGoal, 'moving', false);
+        this.assignUnitPath(unit, altGoal, moveState, false);
       } else {
+        unit.attackMoveTarget = null;
         this.stopUnit(unit);
       }
     } else {
+      unit.attackMoveTarget = null;
       this.stopUnit(unit);
     }
   }
@@ -2898,10 +3668,35 @@ export class GameWorld {
       return;
     }
 
+    if (unit.state === 'attacking') {
+      if (unit.targetBuildingId !== null) {
+        const b = this.buildingById.get(unit.targetBuildingId);
+        if (b && b.hp > 0 && unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+          unit.repathAttempts += 1;
+          this.assignCombatBuildingApproach(unit, b);
+          return;
+        }
+      } else if (unit.targetUnitId !== null) {
+        const target = this.unitById.get(unit.targetUnitId);
+        if (target && target.hp > 0 && unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
+          unit.repathAttempts += 1;
+          this.assignCombatUnitApproach(unit, target);
+          return;
+        }
+      }
+      unit.path = [];
+      unit.goal = null;
+      unit.noProgressTicks = 0;
+      return;
+    }
+
+    const moveState: 'moving' | 'attack_moving' =
+      unit.state === 'attack_moving' ? 'attack_moving' : 'moving';
     if (unit.goal && unit.repathAttempts < MOVEMENT_CONFIG.maxRepathAttempts) {
       unit.repathAttempts += 1;
-      this.assignUnitPath(unit, unit.goal, 'moving', false);
+      this.assignUnitPath(unit, unit.goal, moveState, false);
     } else {
+      unit.attackMoveTarget = null;
       this.stopUnit(unit);
     }
   }

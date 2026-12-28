@@ -14,7 +14,9 @@ export type UnitState =
   | 'moving_to_repair'
   | 'repairing'
   | 'moving_to_farm'
-  | 'farming';
+  | 'farming'
+  | 'attacking'
+  | 'attack_moving';
 
 export interface Unit {
   readonly id: number;
@@ -28,6 +30,8 @@ export interface Unit {
   readonly speed: number;
   hp: number;
   maxHp: number;
+  attack: number;
+  readonly range: number;
   state: UnitState;
   path: GridPos[];
   pathIndex: number;
@@ -48,6 +52,18 @@ export interface Unit {
   // Stage 4 construction, repair, and farming state
   targetBuildingId: number | null;
   queuedBuildIds: number[];
+  // Stage 5 combat state
+  targetUnitId: number | null;
+  attackCooldown: number;
+  attackMoveTarget: GridPos | null;
+  /** True when the player explicitly ordered this unit to attack its current target. */
+  isExplicitTarget: boolean;
+  /** Guard origin for auto-aggro leash so idle guards don't chase across the whole map. */
+  chaseOrigin: GridPos | null;
+  chaseRepathTicks: number;
+  /** Visual slash flash countdown (in ticks) for melee attacks. */
+  attackFlashTicks: number;
+  attackFlashTarget: GridPos | null;
 }
 
 export function createUnit(
@@ -70,6 +86,8 @@ export function createUnit(
     speed: stats.speed,
     hp: stats.maxHp,
     maxHp: stats.maxHp,
+    attack: stats.attack,
+    range: stats.range,
     state: 'idle',
     path: [],
     pathIndex: 0,
@@ -88,5 +106,13 @@ export function createUnit(
     waitPollTicks: 0,
     targetBuildingId: null,
     queuedBuildIds: [],
+    targetUnitId: null,
+    attackCooldown: 0,
+    attackMoveTarget: null,
+    isExplicitTarget: false,
+    chaseOrigin: null,
+    chaseRepathTicks: 0,
+    attackFlashTicks: 0,
+    attackFlashTarget: null,
   };
 }

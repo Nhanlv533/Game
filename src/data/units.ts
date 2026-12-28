@@ -17,6 +17,10 @@ export interface UnitStats {
   readonly maxHp: number;
   readonly attack: number;
   readonly range: number;
+  /** Seconds between consecutive attacks. */
+  readonly attackIntervalSec: number;
+  /** True for ranged units that fire physical projectiles. */
+  readonly isRanged: boolean;
   /** Movement speed in grid tiles per second. */
   readonly speed: number;
   /** Collision radius in grid tiles (kept <= 0.32 so units pass cleanly through 1-tile gaps). */
@@ -35,6 +39,8 @@ export const UNIT_STATS: Record<UnitType, UnitStats> = {
     maxHp: 40,
     attack: 3,
     range: 1,
+    attackIntervalSec: 1.5,
+    isRanged: false,
     speed: 1.2,
     radius: 0.26,
     visualHeight: 16,
@@ -47,6 +53,8 @@ export const UNIT_STATS: Record<UnitType, UnitStats> = {
     maxHp: 70,
     attack: 8,
     range: 1,
+    attackIntervalSec: 1.2,
+    isRanged: false,
     speed: 1.1,
     radius: 0.28,
     visualHeight: 19,
@@ -59,6 +67,8 @@ export const UNIT_STATS: Record<UnitType, UnitStats> = {
     maxHp: 40,
     attack: 6,
     range: 5,
+    attackIntervalSec: 1.4,
+    isRanged: true,
     speed: 1.1,
     radius: 0.26,
     visualHeight: 18,
@@ -71,6 +81,8 @@ export const UNIT_STATS: Record<UnitType, UnitStats> = {
     maxHp: 110,
     attack: 10,
     range: 1,
+    attackIntervalSec: 1.35,
+    isRanged: false,
     speed: 1.8,
     radius: 0.32,
     visualHeight: 22,

@@ -28,6 +28,15 @@ export interface GameNotification {
   readonly code: NotificationCode;
 }
 
+export type MatchStatus = 'playing' | 'ended';
+export type MatchEndReason = 'town_center_destroyed' | 'surrender';
+
+export interface MatchOutcome {
+  readonly status: MatchStatus;
+  readonly winner: PlayerId | null;
+  readonly reason: MatchEndReason | null;
+}
+
 /**
  * Unified command protocol shared by both human input and AI controller.
  */
@@ -60,4 +69,11 @@ export type Command =
       readonly resourceId?: number | null;
     }
   | { readonly type: 'advanceAge'; readonly playerId: PlayerId; readonly buildingId: number }
-  | { readonly type: 'attack'; readonly playerId: PlayerId; readonly unitIds: readonly number[]; readonly targetId: number };
+  | {
+      readonly type: 'attack';
+      readonly playerId: PlayerId;
+      readonly unitIds: readonly number[];
+      readonly targetUnitId?: number;
+      readonly targetBuildingId?: number;
+    }
+  | { readonly type: 'surrender'; readonly playerId: PlayerId };

@@ -24,6 +24,7 @@ const LOCKED_GAME_KEYS = [
   'Digit7',
   'Digit8',
   'Digit9',
+  'KeyA',
   'KeyQ',
   'KeyW',
   'KeyE',
@@ -85,6 +86,9 @@ const commandPanel = new CommandPanel({
   onCancelPlacement: () => {
     mapScene.cancelBuildPlacement();
   },
+  onCancelAttackMove: () => {
+    mapScene.cancelAttackMoveMode();
+  },
   onTrainUnit: (buildingId, unitType) => {
     mapScene.issueTrainUnit(buildingId, unitType);
   },
@@ -126,6 +130,12 @@ const hud = new MapHud({
   onSpeedCycle: () => {
     hud.setGameSpeed(mapScene.cycleQuickGameSpeed());
   },
+  onSurrender: () => {
+    mapScene.issueSurrender();
+  },
+  onPlayAgain: () => {
+    window.location.reload();
+  },
 });
 
 document.addEventListener('fullscreenchange', () => {
@@ -151,6 +161,9 @@ const mapScene = new MapScene(world, {
   onSelectedResourceChange: (resource) => {
     hud.setSelectedResource(resource);
   },
+  onInspectedEnemyUnitChange: (enemy) => {
+    hud.setInspectedEnemyUnit(enemy);
+  },
   onSelectionBoxChange: (box) => {
     hud.setSelectionBox(box);
   },
@@ -168,6 +181,9 @@ const mapScene = new MapScene(world, {
   },
   onCommandPanelSync: (state) => {
     commandPanel.update(state);
+  },
+  onMatchOutcomeChange: (outcome) => {
+    hud.setMatchOutcome(outcome);
   },
 });
 

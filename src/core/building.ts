@@ -40,6 +40,8 @@ export interface Building {
   assignedFarmerId: number | null;
   /** Fractional accumulator for integer resource deduction during repair. */
   repairCostRemainder: ResourcePool;
+  /** Seconds remaining until a defensive building (Tower) can fire again. */
+  attackCooldown: number;
 }
 
 export function createBuilding(
@@ -72,6 +74,7 @@ export function createBuilding(
     farmFoodRemaining: isComplete && type === 'farm' ? BUILDING_CONFIG.farmFoodAmount : 0,
     assignedFarmerId: null,
     repairCostRemainder: createEmptyResourcePool(),
+    attackCooldown: 0,
   };
 }
 

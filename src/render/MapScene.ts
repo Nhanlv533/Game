@@ -3,6 +3,7 @@ import {
   FixedClock,
   type Building,
   type GameWorld,
+  type MatchOutcome,
   type NotificationCode,
   type PopulationInfo,
   type ResourceNode,
@@ -47,7 +48,9 @@ export interface CommandPanelSyncState {
   readonly selectedUnits: readonly Unit[];
   readonly selectedBuilding: Building | null;
   readonly selectedResource: ResourceNode | null;
+  readonly inspectedEnemyUnit: Unit | null;
   readonly placementBuildingType: BuildingType | null;
+  readonly attackMoveMode: boolean;
   readonly resources: Readonly<ResourcePool>;
   readonly playerAge: 1 | 2;
   readonly population: PopulationInfo;
@@ -58,16 +61,19 @@ export interface MapSceneCallbacks {
   readonly onSelectionChange?: (selectedUnits: readonly Unit[]) => void;
   readonly onSelectedBuildingChange?: (building: Building | null) => void;
   readonly onSelectedResourceChange?: (resource: ResourceNode | null) => void;
+  readonly onInspectedEnemyUnitChange?: (unit: Unit | null) => void;
   readonly onSelectionBoxChange?: (box: SelectionBoxRect | null) => void;
   readonly onCameraChange?: (snapshot: CameraSnapshot) => void;
   readonly onResourcesChange?: (resources: Readonly<ResourcePool>) => void;
   readonly onPopulationChange?: (population: PopulationInfo) => void;
   readonly onNotification?: (code: NotificationCode) => void;
   readonly onCommandPanelSync?: (state: CommandPanelSyncState) => void;
+  readonly onMatchOutcomeChange?: (outcome: MatchOutcome) => void;
 }
 
 const LEFT_MAP_TEXTURE_KEY = 'iso-map-left';
 const RIGHT_MAP_TEXTURE_KEY = 'iso-map-right';
+const ATTACK_MARKER_COLOR = 0xff6b6b;
 
 function getPlacementOriginTile(buildingType: BuildingType, cursorTile: TilePos): TilePos {
   const stats = BUILDING_STATS[buildingType];
@@ -94,6 +100,7 @@ export class MapScene extends Phaser.Scene {
   private lastResourceSnapshot = '';
   private lastPopulationSnapshot = '';
   private lastCommandPanelSnapshot = '';
+  private lastMatchStatus: MatchOutcome['status'] = 'playing';
   private gameSpeed: number = SIMULATION_CONFIG.defaultSpeed;
 
   constructor(world: GameWorld, callbacks: MapSceneCallbacks = {}) {
@@ -195,8 +202,17 @@ export class MapScene extends Phaser.Scene {
           this.callbacks.onSelectedResourceChange?.(resource);
           this.emitCommandPanelIfChanged(true);
         },
+        onInspectedEnemyUnitChange: (unitId) => {
+          const enemy = unitId !== null ? (this.world.getUnit(unitId) ?? null) : null;
+          this.callbacks.onInspectedEnemyUnitChange?.(enemy);
+          this.emitCommandPanelIfChanged(true);
+        },
         onPlacementModeChange: () => {
           this.overlayDirty = true;
+          this.emitCommandPanelIfChanged(true);
+        },
+        onAttackMoveModeChange: (active) => {
+          this.game.canvas.style.cursor = active ? 'crosshair' : '';
           this.emitCommandPanelIfChanged(true);
         },
         onPlaceBuilding: (buildingType, cursorTile, queue, unitIds) => {
@@ -220,8 +236,17 @@ export class MapScene extends Phaser.Scene {
         onFocusWorldPos: (wx, wy) => {
           this.cameraController.centerOnWorld(wx, wy);
         },
-        onRightClickOrder: (unitIds, target, tile, worldPos) => {
-          this.handleRightClickOrder(unitIds, target, tile, worldPos);
+        onRightClickOrder: (unitIds, target, tile, worldPos, enemyUnitId) => {
+          this.handleRightClickOrder(unitIds, target, tile, worldPos, enemyUnitId);
+        },
+        onAttackMoveOrder: (unitIds, target, worldPos) => {
+          this.world.enqueueCommand({
+            type: 'attackMove',
+            playerId: 0,
+            unitIds,
+            target,
+          });
+          this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy, ATTACK_MARKER_COLOR);
         },
         onRightClickBuildingOrder: (buildingId, target, tile, worldPos) => {
           this.handleRightClickBuildingOrder(buildingId, target, tile, worldPos);
@@ -247,6 +272,8 @@ export class MapScene extends Phaser.Scene {
     this.callbacks.onSelectionChange?.([]);
     this.callbacks.onSelectedBuildingChange?.(null);
     this.callbacks.onSelectedResourceChange?.(null);
+    this.callbacks.onInspectedEnemyUnitChange?.(null);
+    this.callbacks.onMatchOutcomeChange?.(this.world.getMatchOutcome());
     this.emitResourcesIfChanged();
     this.emitPopulationIfChanged();
     this.emitCommandPanelIfChanged(true);
@@ -256,6 +283,7 @@ export class MapScene extends Phaser.Scene {
     });
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.game.canvas.style.cursor = '';
       this.selectionController.destroy();
       this.cameraController.destroy();
       this.entityRenderer.destroy();
@@ -273,7 +301,11 @@ export class MapScene extends Phaser.Scene {
     );
 
     if (stepped > 0) {
-      // Clear selected building if it was removed (cancelled foundation or depleted farm)
+      // Remove any killed units from selection or enemy inspection
+      const aliveIds = new Set(this.world.getUnits().map((u) => u.id));
+      this.selectionController.pruneDeadSelection(aliveIds);
+
+      // Clear selected building if it was removed (cancelled foundation, depleted farm, or destroyed)
       const selBuildingId = this.selectionController.getSelectedBuildingId();
       if (selBuildingId !== null && !this.world.getBuilding(selBuildingId)) {
         this.selectionController.selectBuilding(null);
@@ -291,6 +323,14 @@ export class MapScene extends Phaser.Scene {
       const notifications = this.world.drainNotifications(0);
       for (const n of notifications) {
         this.callbacks.onNotification?.(n.code);
+      }
+
+      const outcome = this.world.getMatchOutcome();
+      if (outcome.status !== this.lastMatchStatus) {
+        this.lastMatchStatus = outcome.status;
+        this.selectionController.cancelBuildPlacement();
+        this.selectionController.cancelAttackMoveMode();
+        this.callbacks.onMatchOutcomeChange?.(outcome);
       }
 
       this.emitResourcesIfChanged();
@@ -320,7 +360,9 @@ export class MapScene extends Phaser.Scene {
     this.unitRenderer.render(
       this.world.getUnits(),
       this.selectionController.getSelectedIds(),
-      delta
+      delta,
+      this.world.getProjectiles(),
+      this.selectionController.getInspectedEnemyUnitId()
     );
   }
 
@@ -343,6 +385,17 @@ export class MapScene extends Phaser.Scene {
 
   cancelBuildPlacement(): void {
     this.selectionController?.cancelBuildPlacement();
+  }
+
+  cancelAttackMoveMode(): void {
+    this.selectionController?.cancelAttackMoveMode();
+  }
+
+  issueSurrender(): void {
+    this.world.enqueueCommand({
+      type: 'surrender',
+      playerId: 0,
+    });
   }
 
   issueTrainUnit(buildingId: number, unitType: UnitType): void {
@@ -518,7 +571,8 @@ export class MapScene extends Phaser.Scene {
     unitIds: readonly number[],
     target: { readonly x: number; readonly y: number },
     tile: TilePos | null,
-    worldPos: { readonly wx: number; readonly wy: number }
+    worldPos: { readonly wx: number; readonly wy: number },
+    enemyUnitId: number | null
   ): void {
     const selectedUnits = unitIds
       .map((id) => this.world.getUnit(id))
@@ -527,11 +581,42 @@ export class MapScene extends Phaser.Scene {
       return;
     }
 
+    const validSelectedIds = selectedUnits.map((u) => u.id);
+
+    // 0. Right-click directly on an enemy unit -> attack unit
+    if (enemyUnitId !== null) {
+      const enemy = this.world.getUnit(enemyUnitId);
+      if (enemy && enemy.playerId !== 0 && enemy.hp > 0) {
+        this.world.enqueueCommand({
+          type: 'attack',
+          playerId: 0,
+          unitIds: validSelectedIds,
+          targetUnitId: enemy.id,
+        });
+        const enemyWorld = gridToWorld(enemy.x, enemy.y, ISO_CONFIG);
+        this.unitRenderer.addMoveMarker(enemyWorld.wx, enemyWorld.wy, ATTACK_MARKER_COLOR);
+        return;
+      }
+    }
+
     const villagerIds = selectedUnits.filter((u) => u.type === 'villager').map((u) => u.id);
     const nonVillagerIds = selectedUnits.filter((u) => u.type !== 'villager').map((u) => u.id);
 
     if (tile) {
-      // 1. Right-click on a live resource node -> gather for villagers
+      // 1. Right-click on an enemy building -> attack building
+      const clickedBuilding = this.world.getBuildingAtTile(tile.tx, tile.ty);
+      if (clickedBuilding && clickedBuilding.playerId !== 0) {
+        this.world.enqueueCommand({
+          type: 'attack',
+          playerId: 0,
+          unitIds: validSelectedIds,
+          targetBuildingId: clickedBuilding.id,
+        });
+        this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy, ATTACK_MARKER_COLOR);
+        return;
+      }
+
+      // 2. Right-click on a live resource node -> gather for villagers
       const resource = this.world.getResourceAtTile(tile.tx, tile.ty);
       if (resource && resource.remaining > 0 && villagerIds.length > 0) {
         this.world.enqueueCommand({
@@ -553,9 +638,9 @@ export class MapScene extends Phaser.Scene {
         return;
       }
 
-      // 2. Right-click on an owned building -> assist build, repair, farm, or drop off cargo
-      const building = this.world.getBuildingAtTile(tile.tx, tile.ty);
-      if (building && building.playerId === 0 && villagerIds.length > 0) {
+      // 3. Right-click on an owned building -> assist build, repair, farm, or drop off cargo
+      if (clickedBuilding && clickedBuilding.playerId === 0 && villagerIds.length > 0) {
+        const building = clickedBuilding;
         if (!building.isComplete) {
           this.world.enqueueCommand({
             type: 'assistBuild',
@@ -643,11 +728,11 @@ export class MapScene extends Phaser.Scene {
       }
     }
 
-    // 3. Default right-click -> move order
+    // 4. Default right-click -> move order
     this.world.enqueueCommand({
       type: 'move',
       playerId: 0,
-      unitIds,
+      unitIds: validSelectedIds,
       target,
     });
     this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
@@ -681,20 +766,28 @@ export class MapScene extends Phaser.Scene {
     const selResourceId = this.selectionController.getSelectedResourceId();
     const selectedResource =
       selResourceId !== null ? (this.world.getResource(selResourceId) ?? null) : null;
+    const inspectedEnemyId = this.selectionController.getInspectedEnemyUnitId();
+    const inspectedEnemyUnit =
+      inspectedEnemyId !== null ? (this.world.getUnit(inspectedEnemyId) ?? null) : null;
     const placementBuildingType = this.selectionController.getPlacementBuildingType();
+    const attackMoveMode = this.selectionController.isAttackMoveMode();
     const resources = this.world.getPlayerResources(0);
     const playerAge = this.world.getPlayerAge(0);
     const population = this.world.getPopulation(0);
 
     const bKey = selectedBuilding
-      ? `${selectedBuilding.id}:${selectedBuilding.isComplete ? 1 : 0}:${Math.round(selectedBuilding.hp)}:${Math.round(selectedBuilding.buildProgress * 100)}:${selectedBuilding.trainQueue.join(',')}:${Math.round(selectedBuilding.trainProgress * 100)}:${selectedBuilding.pausedByPopCap ? 1 : 0}:${selectedBuilding.farmFoodRemaining}`
+      ? `${selectedBuilding.id}:${selectedBuilding.playerId}:${selectedBuilding.isComplete ? 1 : 0}:${Math.ceil(selectedBuilding.hp)}:${Math.round(selectedBuilding.buildProgress * 100)}:${selectedBuilding.trainQueue.join(',')}:${Math.round(selectedBuilding.trainProgress * 100)}:${selectedBuilding.pausedByPopCap ? 1 : 0}:${selectedBuilding.farmFoodRemaining}`
       : 'none';
     const resKey = selectedResource
       ? `${selectedResource.id}:${selectedResource.remaining}`
       : 'none';
-    const uKey = `${selectedUnits.length}:${selectedUnits.some((u) => u.type === 'villager') ? 1 : 0}`;
-    const rKey = `${resources.wood}|${resources.food}|${resources.gold}|${resources.stone}|${playerAge}|${population.used}/${population.cap}|${placementBuildingType ?? ''}`;
-    const fullKey = `${uKey}|${bKey}|${resKey}|${rKey}`;
+    const enemyKey = inspectedEnemyUnit
+      ? `${inspectedEnemyUnit.id}:${Math.ceil(inspectedEnemyUnit.hp)}`
+      : 'none';
+    const uHpSum = selectedUnits.reduce((sum, u) => sum + Math.ceil(u.hp), 0);
+    const uKey = `${selectedUnits.length}:${selectedUnits[0]?.type ?? ''}:${selectedUnits.some((u) => u.type === 'villager') ? 1 : 0}:${uHpSum}`;
+    const rKey = `${resources.wood}|${resources.food}|${resources.gold}|${resources.stone}|${playerAge}|${population.used}/${population.cap}|${placementBuildingType ?? ''}|${attackMoveMode ? 1 : 0}`;
+    const fullKey = `${uKey}|${bKey}|${resKey}|${enemyKey}|${rKey}`;
 
     if (force || fullKey !== this.lastCommandPanelSnapshot) {
       this.lastCommandPanelSnapshot = fullKey;
@@ -705,7 +798,9 @@ export class MapScene extends Phaser.Scene {
         selectedUnits,
         selectedBuilding,
         selectedResource,
+        inspectedEnemyUnit,
         placementBuildingType,
+        attackMoveMode,
         resources,
         playerAge,
         population,
