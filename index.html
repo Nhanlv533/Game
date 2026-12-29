@@ -81,20 +81,27 @@
           <button id="reset-camera-btn" class="hud-btn" type="button">Về căn cứ (H)</button>
           <button id="edge-scroll-toggle" class="hud-btn" type="button" data-active="false">Kéo viền: Tắt</button>
           <button id="fullscreen-btn" class="hud-btn" type="button" data-active="false">Toàn màn hình</button>
+          <button id="menu-btn" class="hud-btn" type="button">Menu</button>
           <button id="surrender-btn" class="hud-btn hud-btn-danger" type="button">Đầu hàng</button>
           <button id="locale-toggle" class="hud-btn hud-btn-accent" type="button" aria-label="Switch language">VI</button>
         </div>
       </header>
 
+      <div id="spectator-banner" role="status" data-visible="false"></div>
       <div id="hud-toast" role="status" aria-live="polite" data-visible="false"></div>
 
       <aside id="command-panel" aria-label="Command panel"></aside>
+
+      <div id="main-menu-overlay" role="dialog" aria-modal="true" data-visible="true"></div>
 
       <div id="match-result-modal" role="dialog" aria-modal="true" data-visible="false" data-result="victory">
         <div class="match-result-card">
           <h2 id="match-result-title" class="match-result-title">CHIẾN THẮNG!</h2>
           <p id="match-result-reason" class="match-result-reason"></p>
-          <button id="play-again-btn" class="match-play-again-btn" type="button">Chơi lại</button>
+          <div class="match-result-actions">
+            <button id="play-again-btn" class="match-play-again-btn" type="button">Chơi lại</button>
+            <button id="back-to-menu-btn" class="match-menu-btn" type="button">Về Menu</button>
+          </div>
         </div>
       </div>
 

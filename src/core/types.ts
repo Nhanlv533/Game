@@ -1,7 +1,8 @@
 import type { BuildingType } from '../data/buildings';
+import type { PlayerId } from '../data/match';
 import type { UnitType } from '../data/units';
 
-export type PlayerId = 0 | 1;
+export type { PlayerId };
 
 /** Continuous floating-point coordinates on the logical tile grid. */
 export interface GridPos {
@@ -9,7 +10,7 @@ export interface GridPos {
   readonly y: number;
 }
 
-/** Discrete integer tile coordinates on the 64x64 map grid. */
+/** Discrete integer tile coordinates on the map grid. */
 export interface TilePos {
   readonly tx: number;
   readonly ty: number;
@@ -23,7 +24,9 @@ export type NotificationCode =
   | 'requires_age_2'
   | 'farm_occupied'
   | 'age_queue_blocked'
-  | 'age_2_reached';
+  | 'age_2_reached'
+  | 'player_eliminated'
+  | 'you_eliminated_spectating';
 
 export interface GameNotification {
   readonly playerId: PlayerId;
@@ -36,6 +39,8 @@ export type MatchEndReason = 'town_center_destroyed' | 'surrender';
 export interface MatchOutcome {
   readonly status: MatchStatus;
   readonly winner: PlayerId | null;
+  readonly winningTeam: number | null;
+  readonly winnerPlayerIds: readonly PlayerId[];
   readonly reason: MatchEndReason | null;
 }
 

@@ -1,8 +1,13 @@
 import Phaser from 'phaser';
-import type { Building, ResourceNode, TilePos } from '../core';
+import type { Building, PlayerId, ResourceNode, TilePos } from '../core';
 import { BUILDING_STATS, type BuildingType } from '../data/buildings';
 import { ISO_CONFIG } from '../data/config';
-import { PLAYER_COLORS } from '../data/units';
+import type { PlayerColorId } from '../data/match';
+import {
+  getVisualPaletteForColor,
+  PLAYER_COLORS,
+  type PlayerVisualPalette,
+} from '../data/units';
 import {
   getTileDiamondVertices,
   gridToWorld,
@@ -27,6 +32,8 @@ export interface PlacementPreviewState {
 export class WorldEntityRenderer {
   private readonly graphics: Phaser.GameObjects.Graphics;
   private readonly overlayGraphics: Phaser.GameObjects.Graphics;
+  private getPlayerColor?: (playerId: PlayerId) => PlayerColorId;
+  private isAlly?: (playerId: PlayerId) => boolean;
 
   constructor(scene: Phaser.Scene, depth: number = 15, overlayDepth: number = 24) {
     this.graphics = scene.add.graphics();
@@ -35,14 +42,24 @@ export class WorldEntityRenderer {
     this.overlayGraphics.setDepth(overlayDepth);
   }
 
+  private resolvePalette(playerId: PlayerId): PlayerVisualPalette {
+    return this.getPlayerColor
+      ? getVisualPaletteForColor(this.getPlayerColor(playerId))
+      : PLAYER_COLORS[playerId];
+  }
+
   render(
     buildings: readonly Building[],
     resources: readonly ResourceNode[],
     camera: CameraView,
     selectedBuildingId: number | null = null,
     placementPreview: PlacementPreviewState | null = null,
-    selectedResourceId: number | null = null
+    selectedResourceId: number | null = null,
+    getPlayerColor?: (playerId: PlayerId) => PlayerColorId,
+    isAlly?: (playerId: PlayerId) => boolean
   ): void {
+    this.getPlayerColor = getPlayerColor;
+    this.isAlly = isAlly;
     this.graphics.clear();
     this.overlayGraphics.clear();
 
@@ -302,7 +319,7 @@ export class WorldEntityRenderer {
 
   private drawBuilding(building: Building, isSelected: boolean): void {
     const g = this.graphics;
-    const palette = PLAYER_COLORS[building.playerId];
+    const palette = this.resolvePalette(building.playerId);
     const alpha = building.isComplete ? 1 : 0.65;
     const heightScale = building.isComplete ? 1 : 0.22 + 0.78 * building.buildProgress;
 
@@ -617,7 +634,9 @@ export class WorldEntityRenderer {
     );
     const left = gridToWorld(building.tx, building.ty + building.height, ISO_CONFIG);
 
-    const outlineColor = building.playerId === 0 ? 0x55efc4 : 0xff6b6b;
+    const isAllied = this.isAlly ? this.isAlly(building.playerId) : building.playerId === 0;
+    const outlineColor =
+      building.playerId === 0 ? 0x55efc4 : isAllied ? 0x2dd4bf : 0xff6b6b;
     og.lineStyle(2.4, outlineColor, 0.95);
     og.beginPath();
     og.moveTo(top.wx, top.wy);

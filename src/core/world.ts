@@ -3,6 +3,12 @@ import { BUILDING_CONFIG, BUILDING_STATS, type BuildingType } from '../data/buil
 import { COMBAT_CONFIG, computeUnitDamage, TOWER_COMBAT_STATS } from '../data/combat';
 import { MOVEMENT_CONFIG, SIMULATION_CONFIG } from '../data/config';
 import {
+  MAP_SIZE_SPECS,
+  resolveTeamGroup,
+  type MatchConfig,
+  type PlayerColorId,
+} from '../data/match';
+import {
   createEmptyResourcePool,
   createResourcePool,
   defaultSourceKindForType,
@@ -38,6 +44,8 @@ import {
   createResourceNode,
   distanceToResourceAABB,
   getResourceAdjacentPassableTiles,
+  placeFishingPondAroundCenter,
+  placeResourceClusterAroundCenter,
   placeSymmetricFishingPond,
   placeSymmetricResourceCluster,
   type ResourceNode,
@@ -93,6 +101,7 @@ function isUnitWalking(unit: Unit): boolean {
 export interface InitialMatchOptions {
   readonly player0Villagers?: number;
   readonly player1Villagers?: number;
+  readonly matchConfig?: MatchConfig;
 }
 
 export interface PopulationInfo {
@@ -135,13 +144,32 @@ export class GameWorld {
   private readonly commandQueue: Command[] = [];
   private readonly notifications: GameNotification[] = [];
 
+  private activePlayers: PlayerId[] = [0, 1];
+  private readonly playerTeamGroup: Record<PlayerId, number> = {
+    0: 1,
+    1: 2,
+    2: 3,
+    3: 4,
+  };
+  private readonly playerColorId: Record<PlayerId, PlayerColorId> = {
+    0: 'blue',
+    1: 'red',
+    2: 'gold',
+    3: 'purple',
+  };
+  private readonly eliminatedPlayers = new Set<PlayerId>();
+
   private readonly playerResources: Record<PlayerId, ResourcePool> = {
     0: createResourcePool(STARTING_RESOURCES),
     1: createResourcePool(STARTING_RESOURCES),
+    2: createResourcePool(STARTING_RESOURCES),
+    3: createResourcePool(STARTING_RESOURCES),
   };
   private readonly playerAge: Record<PlayerId, 1 | 2> = {
     0: 1,
     1: 1,
+    2: 1,
+    3: 1,
   };
   private readonly discardedResources: ResourcePool = createEmptyResourcePool();
   private readonly spentResources: ResourcePool = createEmptyResourcePool();
@@ -151,6 +179,8 @@ export class GameWorld {
   private matchOutcome: MatchOutcome = {
     status: 'playing',
     winner: null,
+    winningTeam: null,
+    winnerPlayerIds: [],
     reason: null,
   };
 
@@ -164,6 +194,51 @@ export class GameWorld {
   constructor(map: GameMap, seed: number = map.seed) {
     this.map = map;
     this.rng = new SeededRng(seed);
+  }
+
+  getActivePlayers(): readonly PlayerId[] {
+    return this.activePlayers;
+  }
+
+  getPlayerTeamGroup(playerId: PlayerId): number {
+    return this.playerTeamGroup[playerId];
+  }
+
+  getPlayerColorId(playerId: PlayerId): PlayerColorId {
+    return this.playerColorId[playerId];
+  }
+
+  setPlayerTeamGroup(playerId: PlayerId, teamGroup: number): void {
+    this.playerTeamGroup[playerId] = teamGroup;
+  }
+
+  setPlayerColorId(playerId: PlayerId, colorId: PlayerColorId): void {
+    this.playerColorId[playerId] = colorId;
+  }
+
+  areAllies(a: PlayerId, b: PlayerId): boolean {
+    return a === b || this.playerTeamGroup[a] === this.playerTeamGroup[b];
+  }
+
+  areEnemies(a: PlayerId, b: PlayerId): boolean {
+    return !this.areAllies(a, b);
+  }
+
+  isPlayerEliminated(playerId: PlayerId): boolean {
+    return this.eliminatedPlayers.has(playerId);
+  }
+
+  isPlayerSpectating(playerId: PlayerId): boolean {
+    return this.matchOutcome.status === 'playing' && this.eliminatedPlayers.has(playerId);
+  }
+
+  hasSurvivingAllies(playerId: PlayerId): boolean {
+    return this.activePlayers.some(
+      (other) =>
+        other !== playerId &&
+        this.areAllies(playerId, other) &&
+        !this.eliminatedPlayers.has(other)
+    );
   }
 
   getTick(): number {
@@ -405,7 +480,11 @@ export class GameWorld {
     const grandTotal = createEmptyResourcePool();
 
     for (const type of RESOURCE_TYPES) {
-      inStockpiles[type] = this.playerResources[0][type] + this.playerResources[1][type];
+      let sum = 0;
+      for (const pid of this.activePlayers) {
+        sum += this.playerResources[pid][type];
+      }
+      inStockpiles[type] = sum;
     }
 
     for (const u of this.units) {
@@ -589,13 +668,36 @@ export class GameWorld {
    * - Resets both stockpiles to STARTING_RESOURCES (200W, 200F, 100G, 100S)
    */
   setupInitialMatch(options: InitialMatchOptions = {}): void {
-    const p0Villagers = options.player0Villagers ?? RESOURCE_GATHER_CONFIG.standardStartingVillagers;
-    const p1Villagers = options.player1Villagers ?? RESOURCE_GATHER_CONFIG.standardStartingVillagers;
+    const config = options.matchConfig;
+    const playerCount = config
+      ? Math.max(2, Math.min(4, config.players.length))
+      : Math.max(2, Math.min(4, this.map.spawns.length));
 
-    this.playerResources[0] = createResourcePool(STARTING_RESOURCES);
-    this.playerResources[1] = createResourcePool(STARTING_RESOURCES);
-    this.playerAge[0] = 1;
-    this.playerAge[1] = 1;
+    this.activePlayers = [];
+    this.eliminatedPlayers.clear();
+
+    if (config) {
+      for (let i = 0; i < playerCount; i += 1) {
+        const slot = config.players[i]!;
+        this.activePlayers.push(slot.playerId);
+        this.playerTeamGroup[slot.playerId] = resolveTeamGroup(slot);
+        this.playerColorId[slot.playerId] = slot.colorId;
+      }
+    } else {
+      const defaultColors: readonly PlayerColorId[] = ['blue', 'red', 'gold', 'purple'];
+      for (let i = 0; i < playerCount; i += 1) {
+        const pid = i as PlayerId;
+        this.activePlayers.push(pid);
+        this.playerTeamGroup[pid] = i + 1;
+        this.playerColorId[pid] = defaultColors[i] ?? 'blue';
+      }
+    }
+
+    for (const pid of this.activePlayers) {
+      this.playerResources[pid] = createResourcePool(STARTING_RESOURCES);
+      this.playerAge[pid] = 1;
+    }
+
     for (const type of RESOURCE_TYPES) {
       this.discardedResources[type] = 0;
       this.spentResources[type] = 0;
@@ -606,13 +708,24 @@ export class GameWorld {
     this.projectiles.length = 0;
     this.wildlife.length = 0;
     this.wildlifeById.clear();
-    this.matchOutcome = { status: 'playing', winner: null, reason: null };
+    this.matchOutcome = {
+      status: 'playing',
+      winner: null,
+      winningTeam: null,
+      winnerPlayerIds: [],
+      reason: null,
+    };
 
-    // 1. Place symmetric 3x3 Town Centers centered on spawns[0] and spawns[1]
-    const tc0 = this.addBuilding(0, 'town_center', this.map.spawns[0].tx - 1, this.map.spawns[0].ty - 1, true);
-    const tc1 = this.addBuilding(1, 'town_center', this.map.spawns[1].tx - 1, this.map.spawns[1].ty - 1, true);
-    const tc0Center = getBuildingCenter(tc0);
-    const tc1Center = getBuildingCenter(tc1);
+    // 1. Place symmetric 3x3 Town Centers centered on each player's spawn
+    const tcs: Building[] = [];
+    const tcCenters: GridPos[] = [];
+    for (let i = 0; i < this.activePlayers.length; i += 1) {
+      const pid = this.activePlayers[i]!;
+      const spawn = this.map.spawns[i] ?? this.map.spawns[0]!;
+      const tc = this.addBuilding(pid, 'town_center', spawn.tx - 1, spawn.ty - 1, true);
+      tcs.push(tc);
+      tcCenters.push(getBuildingCenter(tc));
+    }
 
     // 2. Convert every existing forest terrain tile into a harvestable wood ResourceNode
     for (let ty = 0; ty < this.map.height; ty += 1) {
@@ -624,7 +737,7 @@ export class GameWorld {
       }
     }
 
-    // 3. Place balanced symmetric resource clusters around both Town Centers
+    // 3. Place balanced resource clusters around all Town Centers
     const baseAngle = this.rng.nextFloat(0, Math.PI * 2);
     const clusterSpecs = [
       {
@@ -678,12 +791,79 @@ export class GameWorld {
       },
     ];
 
-    for (const spec of clusterSpecs) {
-      placeSymmetricResourceCluster(
+    if (tcCenters.length === 2) {
+      const tc0Center = tcCenters[0]!;
+      const tc1Center = tcCenters[1]!;
+      for (const spec of clusterSpecs) {
+        placeSymmetricResourceCluster(
+          this.map,
+          tc0Center,
+          tc1Center,
+          spec,
+          this.rng,
+          (type, tx, ty) => {
+            this.addResourceNode(type, tx, ty);
+          }
+        );
+      }
+
+      // 4. Carve 1 symmetric shallow fishing pond per player and populate shore fish spots
+      placeSymmetricFishingPond(
         this.map,
         tc0Center,
         tc1Center,
-        spec,
+        baseAngle + Math.PI * 1.75,
+        this.rng,
+        (tx, ty) => {
+          this.addResourceNode('food', tx, ty, undefined, 'fish');
+        }
+      );
+    } else {
+      for (let i = 0; i < tcCenters.length; i += 1) {
+        const center = tcCenters[i]!;
+        const angleOffset = i * (Math.PI * 0.5);
+        for (const spec of clusterSpecs) {
+          placeResourceClusterAroundCenter(
+            this.map,
+            center,
+            tcCenters,
+            { ...spec, angleRad: spec.angleRad + angleOffset },
+            this.rng,
+            (type, tx, ty) => {
+              this.addResourceNode(type, tx, ty);
+            }
+          );
+        }
+
+        placeFishingPondAroundCenter(
+          this.map,
+          center,
+          tcCenters,
+          baseAngle + Math.PI * 1.75 + angleOffset,
+          this.rng,
+          (tx, ty) => {
+            this.addResourceNode('food', tx, ty, undefined, 'fish');
+          }
+        );
+      }
+    }
+
+    // Extra midfield gold & stone deposits on large/huge maps
+    const extraMidCount = config ? MAP_SIZE_SPECS[config.mapSize].extraMidResources : 0;
+    const mapCenter: GridPos = { x: this.map.width / 2, y: this.map.height / 2 };
+    for (let m = 0; m < extraMidCount; m += 1) {
+      const angle = baseAngle + (m / Math.max(1, extraMidCount)) * Math.PI * 2;
+      placeResourceClusterAroundCenter(
+        this.map,
+        mapCenter,
+        tcCenters,
+        {
+          type: m % 2 === 0 ? 'gold' : 'stone',
+          count: 4,
+          minDist: 4,
+          maxDist: Math.max(8, Math.floor(this.map.width * 0.22)),
+          angleRad: angle,
+        },
         this.rng,
         (type, tx, ty) => {
           this.addResourceNode(type, tx, ty);
@@ -691,26 +871,31 @@ export class GameWorld {
       );
     }
 
-    // 4. Carve 1 symmetric shallow fishing pond per player and populate shore fish spots
-    placeSymmetricFishingPond(
+    // 5. Spawn symmetric wildlife (chickens, ducks, and neutral midfield lions)
+    const lionPairs = config
+      ? MAP_SIZE_SPECS[config.mapSize].lionPairs
+      : WILDLIFE_GEN_CONFIG.lionPairs;
+    placeSymmetricWildlife(
       this.map,
-      tc0Center,
-      tc1Center,
-      baseAngle + Math.PI * 1.75,
+      tcCenters,
       this.rng,
-      (tx, ty) => {
-        this.addResourceNode('food', tx, ty, undefined, 'fish');
-      }
+      (kind, x, y) => {
+        this.spawnWildlife(kind, x, y);
+      },
+      lionPairs
     );
 
-    // 5. Spawn symmetric wildlife (chickens, ducks, and neutral midfield lions)
-    placeSymmetricWildlife(this.map, tc0Center, tc1Center, this.rng, (kind, x, y) => {
-      this.spawnWildlife(kind, x, y);
-    });
-
     // 6. Spawn starting villagers on passable tiles around each Town Center
-    this.spawnVillagersAroundBuilding(tc0, p0Villagers);
-    this.spawnVillagersAroundBuilding(tc1, p1Villagers);
+    for (let i = 0; i < tcs.length; i += 1) {
+      const tc = tcs[i]!;
+      const count =
+        i === 0
+          ? (options.player0Villagers ?? RESOURCE_GATHER_CONFIG.standardStartingVillagers)
+          : i === 1
+            ? (options.player1Villagers ?? RESOURCE_GATHER_CONFIG.standardStartingVillagers)
+            : RESOURCE_GATHER_CONFIG.standardStartingVillagers;
+      this.spawnVillagersAroundBuilding(tc, count);
+    }
   }
 
   /**
@@ -718,7 +903,7 @@ export class GameWorld {
    */
   spawnStage2SandboxArmy(): readonly Unit[] {
     const totalCount = STAGE2_INITIAL_ARMY.reduce((sum, entry) => sum + entry.count, 0);
-    const spawn = this.map.spawns[0];
+    const spawn = this.map.spawns[0]!;
     const slots = computeFormationTargets(
       this.map,
       { x: spawn.tx + 0.5, y: spawn.ty + 0.5 },
@@ -794,6 +979,9 @@ export class GameWorld {
     for (const cmd of batch) {
       if (this.matchOutcome.status === 'ended') {
         break;
+      }
+      if (cmd.type !== 'surrender' && this.eliminatedPlayers.has(cmd.playerId)) {
+        continue;
       }
       switch (cmd.type) {
         case 'move':
@@ -944,9 +1132,23 @@ export class GameWorld {
     if (this.matchOutcome.status !== 'playing') {
       return;
     }
+    const enemyPlayers = this.activePlayers.filter(
+      (pid) => this.areEnemies(playerId, pid) && !this.eliminatedPlayers.has(pid)
+    );
+    const fallbackEnemies =
+      enemyPlayers.length > 0
+        ? enemyPlayers
+        : this.activePlayers.filter((pid) => this.areEnemies(playerId, pid));
+    const winner = fallbackEnemies[0] ?? (playerId === 0 ? 1 : 0);
+    const winningTeam = this.playerTeamGroup[winner];
+    const winnerPlayerIds = this.activePlayers.filter(
+      (pid) => this.playerTeamGroup[pid] === winningTeam
+    );
     this.matchOutcome = {
       status: 'ended',
-      winner: playerId === 0 ? 1 : 0,
+      winner,
+      winningTeam,
+      winnerPlayerIds,
       reason: 'surrender',
     };
   }
@@ -1048,7 +1250,7 @@ export class GameWorld {
 
     if (targetUnitId !== undefined) {
       const enemy = this.unitById.get(targetUnitId);
-      if (!enemy || enemy.playerId === playerId || enemy.hp <= 0) {
+      if (!enemy || !this.areEnemies(playerId, enemy.playerId) || enemy.hp <= 0) {
         return;
       }
       for (const unit of owned) {
@@ -1069,7 +1271,11 @@ export class GameWorld {
 
     if (targetBuildingId !== undefined) {
       const enemyBuilding = this.buildingById.get(targetBuildingId);
-      if (!enemyBuilding || enemyBuilding.playerId === playerId || enemyBuilding.hp <= 0) {
+      if (
+        !enemyBuilding ||
+        !this.areEnemies(playerId, enemyBuilding.playerId) ||
+        enemyBuilding.hp <= 0
+      ) {
         return;
       }
       const claimed = new Set<number>();
@@ -1146,7 +1352,7 @@ export class GameWorld {
     let bestUnitDistSq = scanRadius * scanRadius;
 
     for (const other of this.units) {
-      if (other.playerId === unit.playerId || other.hp <= 0) continue;
+      if (!this.areEnemies(unit.playerId, other.playerId) || other.hp <= 0) continue;
       const distSq = (other.x - unit.x) ** 2 + (other.y - unit.y) ** 2;
       if (distSq <= bestUnitDistSq) {
         bestUnitDistSq = distSq;
@@ -1175,7 +1381,7 @@ export class GameWorld {
     let bestBuilding: Building | undefined;
     let bestBuildingDist = scanRadius;
     for (const b of this.buildings) {
-      if (b.playerId === unit.playerId || b.hp <= 0) continue;
+      if (!this.areEnemies(unit.playerId, b.playerId) || b.hp <= 0) continue;
       const dist = distanceToBuildingAABB(unit.x, unit.y, b);
       if (dist <= bestBuildingDist) {
         bestBuildingDist = dist;
@@ -1605,7 +1811,7 @@ export class GameWorld {
       let targetUnit: Unit | undefined;
       if (unit.targetUnitId !== null) {
         const candidate = this.unitById.get(unit.targetUnitId);
-        if (candidate && candidate.playerId !== unit.playerId && candidate.hp > 0) {
+        if (candidate && this.areEnemies(unit.playerId, candidate.playerId) && candidate.hp > 0) {
           targetUnit = candidate;
         }
       }
@@ -1621,7 +1827,7 @@ export class GameWorld {
       let targetBuilding: Building | undefined;
       if (!targetUnit && !targetWildlife && unit.targetBuildingId !== null) {
         const candidate = this.buildingById.get(unit.targetBuildingId);
-        if (candidate && candidate.playerId !== unit.playerId && candidate.hp > 0) {
+        if (candidate && this.areEnemies(unit.playerId, candidate.playerId) && candidate.hp > 0) {
           targetBuilding = candidate;
         }
       }
@@ -1772,7 +1978,7 @@ export class GameWorld {
       let bestDistSq = maxRangeSq;
 
       for (const u of this.units) {
-        if (u.playerId === building.playerId || u.hp <= 0) continue;
+        if (!this.areEnemies(building.playerId, u.playerId) || u.hp <= 0) continue;
         const distSq = (u.x - center.x) ** 2 + (u.y - center.y) ** 2;
         if (distSq <= bestDistSq) {
           bestDistSq = distSq;
@@ -1849,7 +2055,7 @@ export class GameWorld {
       let hitUnit: Unit | null = null;
       let bestDistFromStart = Infinity;
       for (const u of this.units) {
-        if (u.playerId === p.playerId || u.hp <= 0) continue;
+        if (!this.areEnemies(p.playerId, u.playerId) || u.hp <= 0) continue;
         const dSeg = distancePointToSegment(u.x, u.y, prevX, prevY, nextX, nextY);
         if (dSeg <= p.hitRadius + u.radius) {
           const dStart = (u.x - prevX) ** 2 + (u.y - prevY) ** 2;
@@ -1894,7 +2100,7 @@ export class GameWorld {
       // 3. Check swept collision against enemy buildings
       let hitBuilding: Building | null = null;
       for (const b of this.buildings) {
-        if (b.playerId === p.playerId || b.hp <= 0) continue;
+        if (!this.areEnemies(p.playerId, b.playerId) || b.hp <= 0) continue;
         if (segmentIntersectsBuilding(prevX, prevY, nextX, nextY, b, p.hitRadius)) {
           hitBuilding = b;
           break;
@@ -1935,6 +2141,11 @@ export class GameWorld {
   }
 
   private removeUnit(unit: Unit): void {
+    if (unit.carryType !== null && unit.carryAmount > 0) {
+      this.discardedResources[unit.carryType] += unit.carryAmount;
+      unit.carryAmount = 0;
+      unit.carryType = null;
+    }
     this.releaseFarmAssignment(unit);
     const idx = this.units.indexOf(unit);
     if (idx !== -1) {
@@ -1970,13 +2181,56 @@ export class GameWorld {
           (b) => b.playerId === loserId && b.type === 'town_center' && b.isComplete && b.hp > 0
         );
         if (!remainingCompletedTcs) {
-          this.matchOutcome = {
-            status: 'ended',
-            winner: loserId === 0 ? 1 : 0,
-            reason: 'town_center_destroyed',
-          };
+          this.eliminatePlayer(loserId);
         }
       }
+    }
+  }
+
+  private eliminatePlayer(loserId: PlayerId): void {
+    if (this.eliminatedPlayers.has(loserId)) {
+      return;
+    }
+    this.eliminatedPlayers.add(loserId);
+
+    // Collapse remaining units and buildings of the eliminated faction cleanly
+    const loserUnits = this.units.filter((u) => u.playerId === loserId);
+    for (const u of loserUnits) {
+      this.removeUnit(u);
+    }
+    const loserBuildings = this.buildings.filter((b) => b.playerId === loserId);
+    for (const b of loserBuildings) {
+      this.removeBuilding(b);
+    }
+
+    // Check how many distinct teams still have surviving players
+    const survivingPlayers = this.activePlayers.filter((pid) => !this.eliminatedPlayers.has(pid));
+    const survivingTeams = new Set<number>(
+      survivingPlayers.map((pid) => this.playerTeamGroup[pid])
+    );
+
+    if (survivingTeams.size <= 1) {
+      const winningTeam = Array.from(survivingTeams)[0] ?? null;
+      const winnerPlayerIds =
+        winningTeam !== null
+          ? this.activePlayers.filter((pid) => this.playerTeamGroup[pid] === winningTeam)
+          : [];
+      const winner = winnerPlayerIds.includes(0) ? 0 : (winnerPlayerIds[0] ?? null);
+      this.matchOutcome = {
+        status: 'ended',
+        winner,
+        winningTeam,
+        winnerPlayerIds,
+        reason: 'town_center_destroyed',
+      };
+      return;
+    }
+
+    // Match continues! Notify Player 0 if they entered spectator mode or another faction fell.
+    if (loserId === 0) {
+      this.emitNotification(0, 'you_eliminated_spectating');
+    } else {
+      this.emitNotification(0, 'player_eliminated');
     }
   }
 

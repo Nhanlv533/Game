@@ -19,6 +19,7 @@ export interface MapHudCallbacks {
   readonly onToggleEdgeScroll: () => void;
   readonly onToggleFullscreen: () => void;
   readonly onResetCamera: () => void;
+  readonly onOpenMenu: () => void;
   readonly onZoomIn: () => void;
   readonly onZoomOut: () => void;
   readonly onSpeedUp: () => void;
@@ -39,10 +40,20 @@ export class MapHud {
   private playerAge: 1 | 2 = 1;
   private selectedUnits: readonly Unit[] = [];
   private selectedBuilding: Building | null = null;
+  private selectedBuildingIsAlly = false;
   private selectedResource: ResourceNode | null = null;
   private inspectedEnemyUnit: Unit | null = null;
+  private inspectedUnitIsAlly = false;
   private inspectedWildlife: Wildlife | null = null;
-  private matchOutcome: MatchOutcome = { status: 'playing', winner: null, reason: null };
+  private matchOutcome: MatchOutcome = {
+    status: 'playing',
+    winner: null,
+    winningTeam: null,
+    winnerPlayerIds: [],
+    reason: null,
+  };
+  private player0WasEliminated = false;
+  private spectating = false;
   private hoverInfo: HoverTileInfo = {
     tile: null,
     terrain: null,
@@ -79,11 +90,13 @@ export class MapHud {
   private readonly hintEl: HTMLElement | null;
   private readonly selectionBoxEl: HTMLElement | null;
   private readonly toastEl: HTMLElement | null;
+  private readonly spectatorBannerEl: HTMLElement | null;
 
   private readonly localeButton: HTMLButtonElement | null;
   private readonly edgeScrollButton: HTMLButtonElement | null;
   private readonly fullscreenButton: HTMLButtonElement | null;
   private readonly resetCameraButton: HTMLButtonElement | null;
+  private readonly menuButton: HTMLButtonElement | null;
   private readonly surrenderButton: HTMLButtonElement | null;
   private readonly zoomInButton: HTMLButtonElement | null;
   private readonly zoomOutButton: HTMLButtonElement | null;
@@ -95,6 +108,7 @@ export class MapHud {
   private readonly matchTitleEl: HTMLElement | null;
   private readonly matchReasonEl: HTMLElement | null;
   private readonly playAgainButton: HTMLButtonElement | null;
+  private readonly backToMenuButton: HTMLButtonElement | null;
 
   constructor(callbacks: MapHudCallbacks) {
     this.woodLabelEl = document.getElementById('res-wood-label');
@@ -119,11 +133,13 @@ export class MapHud {
     this.hintEl = document.getElementById('hud-controls-hint');
     this.selectionBoxEl = document.getElementById('selection-box');
     this.toastEl = document.getElementById('hud-toast');
+    this.spectatorBannerEl = document.getElementById('spectator-banner');
 
     this.localeButton = document.getElementById('locale-toggle') as HTMLButtonElement | null;
     this.edgeScrollButton = document.getElementById('edge-scroll-toggle') as HTMLButtonElement | null;
     this.fullscreenButton = document.getElementById('fullscreen-btn') as HTMLButtonElement | null;
     this.resetCameraButton = document.getElementById('reset-camera-btn') as HTMLButtonElement | null;
+    this.menuButton = document.getElementById('menu-btn') as HTMLButtonElement | null;
     this.surrenderButton = document.getElementById('surrender-btn') as HTMLButtonElement | null;
     this.zoomInButton = document.getElementById('zoom-in-btn') as HTMLButtonElement | null;
     this.zoomOutButton = document.getElementById('zoom-out-btn') as HTMLButtonElement | null;
@@ -135,11 +151,13 @@ export class MapHud {
     this.matchTitleEl = document.getElementById('match-result-title');
     this.matchReasonEl = document.getElementById('match-result-reason');
     this.playAgainButton = document.getElementById('play-again-btn') as HTMLButtonElement | null;
+    this.backToMenuButton = document.getElementById('back-to-menu-btn') as HTMLButtonElement | null;
 
     this.localeButton?.addEventListener('click', callbacks.onToggleLocale);
     this.edgeScrollButton?.addEventListener('click', callbacks.onToggleEdgeScroll);
     this.fullscreenButton?.addEventListener('click', callbacks.onToggleFullscreen);
     this.resetCameraButton?.addEventListener('click', callbacks.onResetCamera);
+    this.menuButton?.addEventListener('click', callbacks.onOpenMenu);
     this.surrenderButton?.addEventListener('click', callbacks.onSurrender);
     this.zoomInButton?.addEventListener('click', callbacks.onZoomIn);
     this.zoomOutButton?.addEventListener('click', callbacks.onZoomOut);
@@ -147,6 +165,7 @@ export class MapHud {
     this.speedDownButton?.addEventListener('click', callbacks.onSpeedDown);
     this.speedCycleButton?.addEventListener('click', callbacks.onSpeedCycle);
     this.playAgainButton?.addEventListener('click', callbacks.onPlayAgain);
+    this.backToMenuButton?.addEventListener('click', callbacks.onOpenMenu);
 
     this.render();
   }
@@ -178,8 +197,9 @@ export class MapHud {
     this.renderSelectionSummary();
   }
 
-  setSelectedBuilding(building: Building | null): void {
+  setSelectedBuilding(building: Building | null, isAlly: boolean = false): void {
     this.selectedBuilding = building;
+    this.selectedBuildingIsAlly = isAlly;
     this.renderSelectionSummary();
   }
 
@@ -188,8 +208,9 @@ export class MapHud {
     this.renderSelectionSummary();
   }
 
-  setInspectedEnemyUnit(unit: Unit | null): void {
+  setInspectedEnemyUnit(unit: Unit | null, isAlly: boolean = false): void {
     this.inspectedEnemyUnit = unit;
+    this.inspectedUnitIsAlly = isAlly;
     this.renderSelectionSummary();
   }
 
@@ -198,9 +219,21 @@ export class MapHud {
     this.renderSelectionSummary();
   }
 
-  setMatchOutcome(outcome: MatchOutcome): void {
+  setSpectating(spectating: boolean): void {
+    this.spectating = spectating;
+    this.renderSpectatorBanner();
+  }
+
+  setMatchOutcome(outcome: MatchOutcome, player0WasEliminated: boolean = false): void {
     this.matchOutcome = outcome;
+    this.player0WasEliminated = player0WasEliminated;
     this.renderMatchModal();
+  }
+
+  hideMatchModal(): void {
+    if (this.matchModalEl) {
+      this.matchModalEl.dataset.visible = 'false';
+    }
   }
 
   showNotification(code: NotificationCode): void {
@@ -218,7 +251,7 @@ export class MapHud {
         this.toastEl.dataset.visible = 'false';
       }
       this.toastTimeoutId = null;
-    }, 3200);
+    }, 3400);
   }
 
   setSelectionBox(box: SelectionBoxRect | null): void {
@@ -269,6 +302,7 @@ export class MapHud {
     if (this.hintEl) this.hintEl.textContent = t('controlsHint', this.locale);
     if (this.localeButton) this.localeButton.textContent = t('languageToggle', this.locale);
     if (this.resetCameraButton) this.resetCameraButton.textContent = t('resetCamera', this.locale);
+    if (this.menuButton) this.menuButton.textContent = t('menuBtn', this.locale);
     if (this.surrenderButton) this.surrenderButton.textContent = t('surrenderBtn', this.locale);
 
     this.renderResources();
@@ -279,6 +313,7 @@ export class MapHud {
     this.renderCamera();
     this.renderSpeed();
     this.renderFullscreen();
+    this.renderSpectatorBanner();
     this.renderMatchModal();
   }
 
@@ -301,6 +336,14 @@ export class MapHud {
     this.agePillEl.dataset.age = String(this.playerAge);
   }
 
+  private renderSpectatorBanner(): void {
+    if (!this.spectatorBannerEl) return;
+    this.spectatorBannerEl.dataset.visible = String(this.spectating);
+    if (this.spectating) {
+      this.spectatorBannerEl.textContent = t('spectatorBanner', this.locale);
+    }
+  }
+
   private renderSelectionSummary(): void {
     if (!this.unitsValueEl) return;
     const count = this.selectedUnits.length;
@@ -319,7 +362,8 @@ export class MapHud {
     if (this.selectedBuilding) {
       const label = t(`building_${this.selectedBuilding.type}` as TranslationKey, this.locale);
       if (this.selectedBuilding.playerId !== 0) {
-        this.unitsValueEl.textContent = `${label} (${t('panelEnemyTag', this.locale)})`;
+        const tag = t(this.selectedBuildingIsAlly ? 'panelAllyTag' : 'panelEnemyTag', this.locale);
+        this.unitsValueEl.textContent = `${label} (${tag})`;
       } else {
         this.unitsValueEl.textContent = label;
       }
@@ -328,7 +372,8 @@ export class MapHud {
 
     if (this.inspectedEnemyUnit) {
       const label = t(`unit_${this.inspectedEnemyUnit.type}` as TranslationKey, this.locale);
-      this.unitsValueEl.textContent = `${label} (${t('panelEnemyTag', this.locale)})`;
+      const tag = t(this.inspectedUnitIsAlly ? 'panelAllyTag' : 'panelEnemyTag', this.locale);
+      this.unitsValueEl.textContent = `${label} (${tag})`;
       return;
     }
 
@@ -358,7 +403,8 @@ export class MapHud {
     }
     if (!ended) return;
 
-    const isVictory = this.matchOutcome.winner === 0;
+    const isVictory =
+      this.matchOutcome.winner === 0 || this.matchOutcome.winnerPlayerIds.includes(0);
     this.matchModalEl.dataset.result = isVictory ? 'victory' : 'defeat';
 
     if (this.matchTitleEl) {
@@ -367,7 +413,7 @@ export class MapHud {
     if (this.matchReasonEl) {
       let reasonKey: TranslationKey;
       if (isVictory) {
-        reasonKey = 'victoryReasonTc';
+        reasonKey = this.player0WasEliminated ? 'victoryReasonAllyCarry' : 'victoryReasonTc';
       } else if (this.matchOutcome.reason === 'surrender') {
         reasonKey = 'defeatReasonSurrender';
       } else {
@@ -377,6 +423,9 @@ export class MapHud {
     }
     if (this.playAgainButton) {
       this.playAgainButton.textContent = t('playAgainBtn', this.locale);
+    }
+    if (this.backToMenuButton) {
+      this.backToMenuButton.textContent = t('backToMenuBtn', this.locale);
     }
   }
 

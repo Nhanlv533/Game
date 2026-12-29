@@ -90,23 +90,28 @@ export const UNIT_STATS: Record<UnitType, UnitStats> = {
   },
 };
 
+import { PLAYER_COLORS as MATCH_PLAYER_COLORS, type PlayerColorId } from './match';
+
 export interface PlayerVisualPalette {
   readonly primary: number;
   readonly secondary: number;
   readonly outline: number;
 }
 
+export function getVisualPaletteForColor(colorId: PlayerColorId): PlayerVisualPalette {
+  const c = MATCH_PLAYER_COLORS[colorId];
+  return {
+    primary: c.fill,
+    secondary: c.trim,
+    outline: c.dark,
+  };
+}
+
 export const PLAYER_COLORS: Record<PlayerId, PlayerVisualPalette> = {
-  0: {
-    primary: 0x2e86de,
-    secondary: 0x74b9ff,
-    outline: 0x0c2461,
-  },
-  1: {
-    primary: 0xd63031,
-    secondary: 0xff7675,
-    outline: 0x641e16,
-  },
+  0: getVisualPaletteForColor('blue'),
+  1: getVisualPaletteForColor('red'),
+  2: getVisualPaletteForColor('gold'),
+  3: getVisualPaletteForColor('purple'),
 };
 
 /**

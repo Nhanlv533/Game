@@ -104,6 +104,22 @@
   - **Tự kiểm tra:** `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (**60/60 pass**), `npm run build` (pass).
   - **Tự kiểm thử trình duyệt (`npm run dev`, viewport `1280×712`):** 0 lỗi console/JS; `#hud-top` gọn 1 hàng (`41px`) có `5/8`, `Đời 1` và `Đầu hàng`; bấm Nhà chính kiểm tra nút `Lên Đời 2` bị khoá + báo `age_queue_blocked` khi đang có hàng đợi Dân, huỷ hàng đợi thì mở khoá lại; bật `10×` để yên hoàn toàn → ~40s thật (~6.5 phút game) quân AI đã trinh sát xong, tràn sang diệt hết 5 dân và đánh tụt HP Nhà chính người chơi (`2400 → 1912 → 776 → 695 → 227 → 0`) → phút ~10.2 game hiện modal `THẤT BẠI` và chụp ảnh nghiệm thu.
 - **Còn lỗi:** Không có. *(Ghi chú minh bạch: trên trình duyệt mới trực tiếp kiểm tra khởi đầu `5/8` + `Đời 1`, khoá nút Lên Đời 2 khi đang sinh dân, hiển thị hồ cá/gà/sư tử, và để AI tự đánh sập Nhà chính người chơi; các luồng chi tiết câu cá cạn, mổ xác Gà/Vịt/Sư tử, dân tự vệ trước Sư tử, hoàn 100% khi huỷ Lên Đời 2 và thưởng `+10%` HP/ATK được kiểm chứng qua unit test tự động ở `tests/core/age.test.ts` và `tests/core/wildlife.test.ts`.)*
+- **Bổ sung sau GĐ 6 — Menu thiết lập, Nerf AI 3 độ khó, Đa phe (1–3 Bot), 4 Cỡ bản đồ & Lên Đời 2 bằng 500 Thực (2026-12-29):**
+  - **Lên Đời 2 (`src/data/ages.ts`):** bỏ yêu cầu Vàng → chỉ còn **500 Thực (`0 Vàng`)**, giữ nguyên 60s, hoàn 100% khi huỷ và thưởng `+10%` HP & Công.
+  - **Nerf AI & 3 độ khó không gian lận (`src/data/ai.ts`, `src/ai/AiController.ts`):**
+    - `Dễ`: nhịp 1.5s, tối đa 7/10 dân, 1 nhà quân, đánh nhẹ từ phút `10:00` (`3 → 4 → 6` quân, giãn cách 150s).
+    - `Thường` *(mặc định mới)*: nhịp 1.0s, tối đa 9/12 dân, 2 nhà quân, đánh cân bằng từ phút `7:30` (`4 → 6 → 9` quân, giãn cách 120s).
+    - `Khó`: giữ bản AI rát cũ (nhịp 0.5s, 11/16 dân, 3 nhà quân + Tháp canh, đánh từ phút `5:00`, `5 → 8 → 12` quân).
+    - Hỗ trợ đồng minh (`areAllies` / `areEnemies`) và tự điều chỉnh điểm trinh sát theo 4 cỡ bản đồ.
+  - **Đa bên (1–3 Bot), Đội/Liên minh, Màu cờ, 4 Cỡ bản đồ & Chế độ Xem tiếp (`src/data/match.ts`, `src/core/map.ts`, `src/core/resource.ts`, `src/core/wildlife.ts`, `src/core/world.ts`):**
+    - Mở rộng `PlayerId = 0 | 1 | 2 | 3`, 6 màu cờ động (`UnitRenderer`, `WorldEntityRenderer`), chọn `Đội 1..4` hoặc `Tự do (FFA)`.
+    - 4 cỡ bản đồ: `Nhỏ (48×48)`, `Vừa (64×64)`, `Lớn (96×96)`, `Rất lớn (128×128)` với chia chunk texture `<= 2048px` trong `MapScene` để tránh vượt giới hạn WebGL.
+    - Loại từng bên khi mất Nhà chính cuối (dọn sạch quân/nhà còn sót); nếu người chơi bị loại khi đồng minh AI còn sống → bật banner **Chế độ theo dõi** (`#spectator-banner`), thắng chung cuộc nếu đồng minh thắng.
+  - **Màn hình Menu (`src/ui/MainMenu.ts`, `src/ui/MapHud.ts`, `src/main.ts`, `index.html`, `src/style.css`):**
+    - Mở web vào thẳng Menu (mặc định `1v1 • Thường • Vừa 64×64`), có nút chọn nhanh (`1v1`, `2v2`, `1v3`, `Hỗn chiến 4`), Seed ngẫu nhiên, chỉnh độ khó chung & riêng từng bot, kiểm tra lỗi tất cả cùng 1 phe; nút `Menu` trên HUD tạm dừng/quay lại trận và nút `Về Menu` trên bảng Thắng/Thua.
+  - **Kiểm tra:** `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (14 file, **65/65 test pass**, gồm `tests/core/match_setup.test.ts`), `npm run build` (pass).
+  - **Chơi thử trình duyệt (`1280×712`, `0` lỗi console):** kiểm tra mặc định Menu, kiểm tra chặn lỗi khi 4 bên cùng `Đội 1`, chọn nhanh `2v2` + `Rất lớn (128×128)` + `Dễ` chung + Bot 2 `Thường` → vào trận thành công, `#hud-top` gọn 1 hàng (`41px`), bấm Nhà chính xác nhận `Lên Đời 2` tốn đúng `500 Thực` (không cần Vàng), kiểm tra `Menu` → `Quay lại trận đang chơi`, phát hiện và sửa ngay lỗi bấm `Về Menu` từ bảng Đầu hàng không đóng bảng kết quả cũ rồi xác nhận lại sạch hoàn toàn kèm ảnh chụp màn hình.
+  - *(Ghi chú minh bạch: chế độ theo dõi khi đồng minh gánh thắng 2v2, đồng minh không bắn nhau và so sánh nhịp AI `Dễ / Thường / Khó` không gian lận chạy dài được kiểm chứng qua unit test tự động ở `tests/core/match_setup.test.ts`.)*
 - **Việc tiếp theo:** Giai đoạn 7 — Sương mù 3 trạng thái (Chưa khám phá → Đã khám phá → Đang thấy), Minimap tương tác (bấm/kéo nhảy camera, chuột phải điều quân), phím tắt chọn dân rảnh (`.`) và tạm dừng (`P`).
 
 

@@ -8,7 +8,7 @@ export {
 export type { Building, RallyPoint } from './building';
 export { FixedClock } from './clock';
 export { computeFormationTargets } from './formation';
-export { GameMap, generateMap } from './map';
+export { computeDefaultSpawns, GameMap, generateMap } from './map';
 export type { MapGenOptions, TerrainType } from './map';
 export { findNearestPassableTile, findPath, hasClearLineOfSight } from './pathfinding';
 export {
@@ -21,6 +21,8 @@ export {
   createResourceNode,
   distanceToResourceAABB,
   getResourceAdjacentPassableTiles,
+  placeFishingPondAroundCenter,
+  placeResourceClusterAroundCenter,
   placeSymmetricFishingPond,
   placeSymmetricResourceCluster,
 } from './resource';

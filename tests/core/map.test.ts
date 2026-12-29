@@ -58,7 +58,8 @@ describe('GameMap & generateMap', () => {
       // BFS connectivity between player 0 and player 1 spawns
       const visited = new Uint8Array(map.width * map.height);
       const queue: number[] = [];
-      const [start, goal] = map.spawns;
+      const start = map.spawns[0]!;
+      const goal = map.spawns[1]!;
       const startIdx = start.ty * map.width + start.tx;
       const goalIdx = goal.ty * map.width + goal.tx;
       visited[startIdx] = 1;

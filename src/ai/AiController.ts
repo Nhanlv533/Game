@@ -11,7 +11,12 @@ import {
   type Wildlife,
 } from '../core';
 import { AGE_2_CONFIG } from '../data/ages';
-import { AI_CONFIG } from '../data/ai';
+import {
+  AI_CONFIG,
+  AI_DIFFICULTY_PROFILES,
+  type AiDifficulty,
+  type AiDifficultyProfile,
+} from '../data/ai';
 import { BUILDING_STATS, type BuildingType } from '../data/buildings';
 import { SIMULATION_CONFIG } from '../data/config';
 import type { ResourceType } from '../data/resources';
@@ -27,6 +32,7 @@ export interface AiTelemetry {
   readonly discoveredEnemyBuildings: number;
   readonly wavesLaunched: number;
   readonly scoutWaypointIndex: number;
+  readonly difficulty: AiDifficulty;
 }
 
 /**
@@ -34,12 +40,15 @@ export interface AiTelemetry {
  * - Issues ONLY standard `Command` objects through `world.enqueueCommand`.
  * - NEVER reads opponent spawn coordinates directly; discovers resources, wildlife,
  *   and enemy bases strictly within its own units'/buildings' sight radius (fog-ready).
+ * - Scales cleanly across Easy / Normal / Hard purely via decision cadence & macro pacing.
  */
 export class AiController {
   readonly playerId: PlayerId;
+  readonly difficulty: AiDifficulty;
+  private readonly profile: AiDifficultyProfile;
   private readonly rng: SeededRng;
 
-  private lastDecisionTick = -AI_CONFIG.decisionIntervalTicks;
+  private lastDecisionTick: number;
   private readonly discoveredResources = new Set<number>();
   private readonly discoveredPoultry = new Set<number>();
   private readonly spottedEnemyBuildings = new Map<number, SpottedBuilding>();
@@ -54,8 +63,15 @@ export class AiController {
   private lastWaveTimeSec = -Infinity;
   private baseAnchor: GridPos | null = null;
 
-  constructor(playerId: PlayerId = 1, seed: number = 9001) {
+  constructor(
+    playerId: PlayerId = 1,
+    seed: number = 9001,
+    difficulty: AiDifficulty = 'hard'
+  ) {
     this.playerId = playerId;
+    this.difficulty = difficulty;
+    this.profile = AI_DIFFICULTY_PROFILES[difficulty];
+    this.lastDecisionTick = -this.profile.decisionIntervalTicks;
     this.rng = new SeededRng(seed);
   }
 
@@ -64,17 +80,21 @@ export class AiController {
       discoveredEnemyBuildings: this.spottedEnemyBuildings.size,
       wavesLaunched: this.wavesLaunched,
       scoutWaypointIndex: this.scoutWaypointIndex,
+      difficulty: this.difficulty,
     };
   }
 
   /** Called once per fixed simulation tick (synced with GameWorld.step). */
   update(world: GameWorld): void {
-    if (world.getMatchOutcome().status !== 'playing') {
+    if (
+      world.getMatchOutcome().status !== 'playing' ||
+      world.isPlayerEliminated(this.playerId)
+    ) {
       return;
     }
 
     const tick = world.getTick();
-    if (tick - this.lastDecisionTick < AI_CONFIG.decisionIntervalTicks) {
+    if (tick - this.lastDecisionTick < this.profile.decisionIntervalTicks) {
       return;
     }
     this.lastDecisionTick = tick;
@@ -129,13 +149,13 @@ export class AiController {
 
     // 4. Town Center: villager training & Age 2 advancement
     if (myTc && myTc.type === 'town_center' && myTc.isComplete) {
-      this.manageTownCenter(world, myTc, myVillagers);
+      this.manageTownCenter(world, myTc, myVillagers, gameTimeSec);
     }
 
     // 5. Economy & military building construction
     this.manageBuildings(world, myTc, myBuildings, myVillagers, gameTimeSec);
 
-    // 6. Assign idle villagers (and ensure gold workers when saving for Age 2)
+    // 6. Assign idle villagers
     this.manageVillagerEconomy(world, myBuildings, myVillagers);
 
     // 7. Train military units from Barracks, Archery Range, Stable
@@ -151,8 +171,8 @@ export class AiController {
   private initScoutWaypoints(world: GameWorld, ownBase: GridPos): void {
     const w = world.map.width;
     const h = world.map.height;
-    const margin = 9;
-    // Systematic grid covering corners, mid-edges, and center — ZERO knowledge of map.spawns[0]!
+    const margin = Math.max(8, Math.min(14, Math.floor(Math.min(w, h) * 0.14)));
+    // Systematic grid covering corners, mid-edges, and center — ZERO knowledge of enemy spawns!
     const raw: GridPos[] = [
       { x: margin, y: h - margin },
       { x: margin, y: margin },
@@ -167,12 +187,11 @@ export class AiController {
 
     // Filter out points right on top of AI's own base, then prioritize farthest corners first
     const filtered = raw.filter(
-      (pt) => Math.hypot(pt.x - ownBase.x, pt.y - ownBase.y) > 18
+      (pt) => Math.hypot(pt.x - ownBase.x, pt.y - ownBase.y) > 16
     );
     filtered.sort((a, b) => {
       const da = Math.hypot(a.x - ownBase.x, a.y - ownBase.y);
       const db = Math.hypot(b.x - ownBase.x, b.y - ownBase.y);
-      // Slight deterministic tie-break jitter from seeded RNG
       return db - da + this.rng.nextFloat(-1.5, 1.5);
     });
     this.scoutWaypoints = filtered;
@@ -233,17 +252,18 @@ export class AiController {
       }
     }
 
-    // Spot enemy buildings within sight
+    // Spot enemy buildings within sight (respects alliances!)
     for (const b of world.getBuildings()) {
-      if (b.playerId === this.playerId || b.hp <= 0) continue;
+      if (!world.areEnemies(this.playerId, b.playerId) || b.hp <= 0) continue;
       const c = getBuildingCenter(b);
       if (isVisible(c.x, c.y)) {
         this.spottedEnemyBuildings.set(b.id, { id: b.id, type: b.type, pos: c });
       }
     }
-    // Prune spotted buildings that have been destroyed (when we have vision on their last known spot)
+    // Prune spotted buildings that have been destroyed (or whose faction was eliminated)
     for (const [id, info] of Array.from(this.spottedEnemyBuildings.entries())) {
-      if (isVisible(info.pos.x, info.pos.y) && !world.getBuilding(id)) {
+      const existing = world.getBuilding(id);
+      if (!existing && (isVisible(info.pos.x, info.pos.y) || world.getBuildings().every((b) => b.id !== id))) {
         this.spottedEnemyBuildings.delete(id);
       }
     }
@@ -252,7 +272,7 @@ export class AiController {
     let closestEnemyUnit: { readonly x: number; readonly y: number } | null = null;
     let bestDistSq = Infinity;
     for (const u of world.getUnits()) {
-      if (u.playerId === this.playerId || u.hp <= 0) continue;
+      if (!world.areEnemies(this.playerId, u.playerId) || u.hp <= 0) continue;
       if (isVisible(u.x, u.y)) {
         const dSq =
           (u.x - this.baseAnchor!.x) ** 2 + (u.y - this.baseAnchor!.y) ** 2;
@@ -308,7 +328,7 @@ export class AiController {
     let threat: Unit | null = null;
     let threatDistSq = defRadSq;
     for (const u of world.getUnits()) {
-      if (u.playerId === this.playerId || u.hp <= 0) continue;
+      if (!world.areEnemies(this.playerId, u.playerId) || u.hp <= 0) continue;
       const dSq = (u.x - anchor.x) ** 2 + (u.y - anchor.y) ** 2;
       if (dSq <= threatDistSq) {
         threatDistSq = dSq;
@@ -382,16 +402,17 @@ export class AiController {
   private manageTownCenter(
     world: GameWorld,
     tc: Building,
-    myVillagers: readonly Unit[]
+    myVillagers: readonly Unit[],
+    gameTimeSec: number
   ): void {
     const age = world.getPlayerAge(this.playerId);
     const res = world.getPlayerResources(this.playerId);
     const pop = world.getPopulation(this.playerId);
     const isAdvancing = world.isPlayerAdvancingAge(this.playerId);
 
-    // 1. Advance to Age 2 as soon as affordable and TC queue is clear
-    if (age === 1 && !isAdvancing) {
-      const readyToSaveForAge2 = myVillagers.length >= 9;
+    // 1. Advance to Age 2 once pacing threshold & resources are met
+    if (age === 1 && !isAdvancing && gameTimeSec >= this.profile.minAge2StartSec) {
+      const readyToSaveForAge2 = myVillagers.length >= Math.min(9, this.profile.age1TargetVillagers);
       if (world.hasResources(this.playerId, AGE_2_CONFIG.cost)) {
         if (tc.trainQueue.length === 0) {
           world.enqueueCommand({
@@ -400,11 +421,13 @@ export class AiController {
             buildingId: tc.id,
           });
         }
-        // Hold off queuing new villagers while waiting for TC queue to drain for Age 2
         return;
       }
-      // Pause villager queuing briefly when nearly at 500F + 200G so we click Age 2 immediately
-      if (readyToSaveForAge2 && res.food >= 420 && res.gold >= 160) {
+      if (
+        readyToSaveForAge2 &&
+        res.food >= Math.max(0, AGE_2_CONFIG.cost.food - 80) &&
+        res.gold >= Math.max(0, AGE_2_CONFIG.cost.gold - 40)
+      ) {
         return;
       }
     }
@@ -413,9 +436,9 @@ export class AiController {
       return;
     }
 
-    // 2. Keep training villagers up to target count
+    // 2. Keep training villagers up to difficulty profile's target count
     const targetVillagers =
-      age === 1 ? AI_CONFIG.age1TargetVillagers : AI_CONFIG.age2TargetVillagers;
+      age === 1 ? this.profile.age1TargetVillagers : this.profile.age2TargetVillagers;
     const totalPendingVillagers = myVillagers.length + tc.trainQueue.length;
     if (
       totalPendingVillagers < targetVillagers &&
@@ -463,10 +486,10 @@ export class AiController {
       }
     }
 
-    // 2. First Barracks in Age 1 (enables early Scout + Age 2 transition military)
+    // 2. First Barracks in Age 1
     if (
       countType('barracks') === 0 &&
-      myVillagers.length >= AI_CONFIG.barracksMinVillagers &&
+      myVillagers.length >= this.profile.barracksMinVillagers &&
       world.hasResources(this.playerId, BUILDING_STATS.barracks.cost)
     ) {
       if (this.tryBuildNear(world, 'barracks', tcCenter, myVillagers, 2)) {
@@ -474,9 +497,10 @@ export class AiController {
       }
     }
 
-    // 3. Age 2 Military Buildings: Archery Range + Stable for mixed counter army!
+    // 3. Age 2 Military Buildings scaled by difficulty profile
     if (age >= 2) {
       if (
+        this.profile.maxMilitaryBuildings >= 2 &&
         countType('archery_range') === 0 &&
         world.hasResources(this.playerId, BUILDING_STATS.archery_range.cost)
       ) {
@@ -486,6 +510,7 @@ export class AiController {
       }
 
       if (
+        this.profile.maxMilitaryBuildings >= 3 &&
         countType('stable') === 0 &&
         world.hasResources(this.playerId, BUILDING_STATS.stable.cost)
       ) {
@@ -498,7 +523,7 @@ export class AiController {
       const nearbyNaturalFood = this.countNearbyFoodSources(world, tcCenter, 15);
       if (
         nearbyNaturalFood <= AI_CONFIG.farmTriggerNaturalFood &&
-        countType('farm') < AI_CONFIG.maxFarms &&
+        countType('farm') < this.profile.maxFarms &&
         incompleteOfType('farm') === 0 &&
         res.wood >= BUILDING_STATS.farm.cost.wood + 30
       ) {
@@ -507,8 +532,9 @@ export class AiController {
         }
       }
 
-      // Optional defensive Watchtower when surplus stone is available
+      // Optional defensive Watchtower (Hard only)
       if (
+        this.profile.buildWatchtower &&
         countType('tower') === 0 &&
         gameTimeSec > 260 &&
         world.hasResources(this.playerId, BUILDING_STATS.tower.cost) &&
@@ -859,6 +885,13 @@ export class AiController {
     const pop = world.getPopulation(this.playerId);
     if (pop.used >= pop.cap) return;
 
+    // Gentle standing-army cap on Easy and Normal so lower difficulties stay approachable
+    const standingMilitaryCap =
+      this.difficulty === 'easy' ? 8 : this.difficulty === 'normal' ? 14 : 50;
+    if (myMilitary.length >= standingMilitaryCap) {
+      return;
+    }
+
     // In Age 1 before starting Age 2 research, train only 1 Infantry for scouting so we don't delay Age 2!
     if (age === 1 && !isAdvancing) {
       if (myMilitary.length >= 1) return;
@@ -876,16 +909,17 @@ export class AiController {
       return;
     }
 
-    // While advancing to Age 2 OR already in Age 2: train mixed counter army across all military buildings
+    // While advancing to Age 2 OR already in Age 2: train mixed counter army across military buildings
     const prodOrder: readonly { readonly buildingType: BuildingType; readonly unitType: UnitType }[] = [
       { buildingType: 'stable', unitType: 'cavalry' },
       { buildingType: 'archery_range', unitType: 'archer' },
       { buildingType: 'barracks', unitType: 'infantry' },
     ];
+    const maxQueuePerBuilding = this.difficulty === 'hard' ? 2 : 1;
 
     for (const entry of prodOrder) {
       const building = myBuildings.find(
-        (b) => b.type === entry.buildingType && b.isComplete && b.trainQueue.length < 2
+        (b) => b.type === entry.buildingType && b.isComplete && b.trainQueue.length < maxQueuePerBuilding
       );
       if (!building) continue;
       if (!world.hasResources(this.playerId, UNIT_STATS[entry.unitType].cost)) continue;
@@ -972,18 +1006,18 @@ export class AiController {
 
     // 2. Check if ready to launch next escalating attack wave
     if (!attackTarget) return;
-    if (this.wavesLaunched === 0 && gameTimeSec < AI_CONFIG.firstWaveMinSec) {
+    if (this.wavesLaunched === 0 && gameTimeSec < this.profile.firstWaveMinSec) {
       return;
     }
     if (
       this.wavesLaunched > 0 &&
-      gameTimeSec - this.lastWaveTimeSec < AI_CONFIG.waveCooldownSec
+      gameTimeSec - this.lastWaveTimeSec < this.profile.waveCooldownSec
     ) {
       return;
     }
 
-    const waveSizeIdx = Math.min(this.wavesLaunched, AI_CONFIG.waveSizes.length - 1);
-    const neededSize = AI_CONFIG.waveSizes[waveSizeIdx]!;
+    const waveSizeIdx = Math.min(this.wavesLaunched, this.profile.waveSizes.length - 1);
+    const neededSize = this.profile.waveSizes[waveSizeIdx]!;
     const readySquad = myMilitary.filter((u) => !this.committedAttackers.has(u.id));
 
     if (readySquad.length >= neededSize) {

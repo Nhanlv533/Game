@@ -5,7 +5,7 @@ export const AGE_2_CONFIG = {
   cost: {
     wood: 0,
     food: 500,
-    gold: 200,
+    gold: 0,
     stone: 0,
   } as ResourceCost,
   /** Research duration in seconds inside a Town Center. */

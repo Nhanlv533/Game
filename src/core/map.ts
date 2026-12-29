@@ -1,13 +1,16 @@
 import { MAP_CONFIG, MAP_GEN_CONFIG, SIMULATION_CONFIG } from '../data/config';
+import { MAP_SIZE_SPECS, type MapSizeId } from '../data/match';
 import { SeededRng } from './rng';
 import type { TilePos } from './types';
 
 export type TerrainType = 'grass' | 'forest' | 'water' | 'cliff';
 
 export interface MapGenOptions {
+  readonly mapSize?: MapSizeId;
   readonly width?: number;
   readonly height?: number;
-  readonly spawns?: readonly [TilePos, TilePos];
+  readonly playerCount?: number;
+  readonly spawns?: readonly TilePos[];
   readonly spawnClearRadius?: number;
   readonly forestClusterPairs?: number;
   readonly waterClusterPairs?: number;
@@ -20,7 +23,7 @@ export class GameMap {
   readonly width: number;
   readonly height: number;
   readonly seed: number;
-  readonly spawns: readonly [TilePos, TilePos];
+  readonly spawns: readonly TilePos[];
   private readonly tiles: TerrainType[];
   /** Dynamic occupancy mask for buildings and live resource nodes (1 = blocked, 0 = clear). */
   private readonly blocked: Uint8Array;
@@ -29,7 +32,7 @@ export class GameMap {
     width: number,
     height: number,
     seed: number,
-    spawns: readonly [TilePos, TilePos],
+    spawns: readonly TilePos[],
     tiles: TerrainType[]
   ) {
     if (tiles.length !== width * height) {
@@ -95,6 +98,23 @@ export class GameMap {
   }
 }
 
+export function computeDefaultSpawns(
+  width: number,
+  height: number,
+  playerCount: number,
+  margin: number
+): TilePos[] {
+  const m = Math.max(5, Math.min(margin, Math.floor(Math.min(width, height) / 4)));
+  const corners: TilePos[] = [
+    { tx: m, ty: height - 1 - m }, // P0: South-West
+    { tx: width - 1 - m, ty: m }, // P1: North-East
+    { tx: m, ty: m }, // P2: North-West
+    { tx: width - 1 - m, ty: height - 1 - m }, // P3: South-East
+  ];
+  const clampedCount = Math.max(2, Math.min(4, playerCount));
+  return corners.slice(0, clampedCount);
+}
+
 function tileDistSq(ax: number, ay: number, bx: number, by: number): number {
   const dx = ax - bx;
   const dy = ay - by;
@@ -104,13 +124,15 @@ function tileDistSq(ax: number, ay: number, bx: number, by: number): number {
 function isNearAnySpawn(
   tx: number,
   ty: number,
-  spawns: readonly [TilePos, TilePos],
+  spawns: readonly TilePos[],
   clearRadiusSq: number
 ): boolean {
-  return (
-    tileDistSq(tx, ty, spawns[0].tx, spawns[0].ty) <= clearRadiusSq ||
-    tileDistSq(tx, ty, spawns[1].tx, spawns[1].ty) <= clearRadiusSq
-  );
+  for (const s of spawns) {
+    if (tileDistSq(tx, ty, s.tx, s.ty) <= clearRadiusSq) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function paintCluster(
@@ -122,7 +144,7 @@ function paintCluster(
   radius: number,
   terrain: TerrainType,
   rng: SeededRng,
-  spawns: readonly [TilePos, TilePos],
+  spawns: readonly TilePos[],
   clearRadiusSq: number
 ): void {
   const rCeil = Math.ceil(radius);
@@ -236,23 +258,32 @@ function carveCorridor(
 }
 
 /**
- * Generates a deterministic, symmetrically balanced 64x64 flat terrain map
- * with clear starting zones and guaranteed passable connectivity between players.
+ * Generates a deterministic, symmetrically balanced flat terrain map (48x48 to 128x128)
+ * supporting 2 to 4 players with clear starting zones and guaranteed passable connectivity.
  */
 export function generateMap(
   seed: number = SIMULATION_CONFIG.defaultSeed,
   options: MapGenOptions = {}
 ): GameMap {
-  const width = options.width ?? MAP_CONFIG.width;
-  const height = options.height ?? MAP_CONFIG.height;
-  const spawns: readonly [TilePos, TilePos] = options.spawns ?? [
-    { ...MAP_CONFIG.spawns[0] },
-    { ...MAP_CONFIG.spawns[1] },
-  ];
-  const spawnClearRadius = options.spawnClearRadius ?? MAP_GEN_CONFIG.spawnClearRadius;
-  const forestClusterPairs = options.forestClusterPairs ?? MAP_GEN_CONFIG.forestClusterPairs;
-  const waterClusterPairs = options.waterClusterPairs ?? MAP_GEN_CONFIG.waterClusterPairs;
-  const cliffClusterPairs = options.cliffClusterPairs ?? MAP_GEN_CONFIG.cliffClusterPairs;
+  const sizeSpec = options.mapSize ? MAP_SIZE_SPECS[options.mapSize] : null;
+  const width = options.width ?? sizeSpec?.width ?? MAP_CONFIG.width;
+  const height = options.height ?? sizeSpec?.height ?? MAP_CONFIG.height;
+  const playerCount = options.playerCount ?? options.spawns?.length ?? 2;
+
+  const spawns: readonly TilePos[] =
+    options.spawns ??
+    (width === MAP_CONFIG.width && height === MAP_CONFIG.height && playerCount === 2
+      ? [{ ...MAP_CONFIG.spawns[0] }, { ...MAP_CONFIG.spawns[1] }]
+      : computeDefaultSpawns(width, height, playerCount, sizeSpec?.spawnMargin ?? 10));
+
+  const spawnClearRadius =
+    options.spawnClearRadius ?? sizeSpec?.spawnClearRadius ?? MAP_GEN_CONFIG.spawnClearRadius;
+  const forestClusterPairs =
+    options.forestClusterPairs ?? sizeSpec?.forestClusterPairs ?? MAP_GEN_CONFIG.forestClusterPairs;
+  const waterClusterPairs =
+    options.waterClusterPairs ?? sizeSpec?.waterClusterPairs ?? MAP_GEN_CONFIG.waterClusterPairs;
+  const cliffClusterPairs =
+    options.cliffClusterPairs ?? sizeSpec?.cliffClusterPairs ?? MAP_GEN_CONFIG.cliffClusterPairs;
   const minRadius = options.clusterMinRadius ?? MAP_GEN_CONFIG.clusterMinRadius;
   const maxRadius = options.clusterMaxRadius ?? MAP_GEN_CONFIG.clusterMaxRadius;
 
@@ -273,8 +304,13 @@ export function generateMap(
   placeFeaturePairs(cliffClusterPairs, 'cliff');
   placeFeaturePairs(forestClusterPairs, 'forest');
 
-  if (!hasPassablePath(tiles, width, height, spawns[0], spawns[1])) {
-    carveCorridor(tiles, width, height, spawns[0], spawns[1]);
+  // Ensure every spawn is connected to spawns[0] by passable grassland
+  const anchor = spawns[0]!;
+  for (let i = 1; i < spawns.length; i += 1) {
+    const target = spawns[i]!;
+    if (!hasPassablePath(tiles, width, height, anchor, target)) {
+      carveCorridor(tiles, width, height, anchor, target);
+    }
   }
 
   return new GameMap(width, height, rng.initialSeed, spawns, tiles);

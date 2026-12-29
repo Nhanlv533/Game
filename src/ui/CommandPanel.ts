@@ -500,7 +500,8 @@ export class CommandPanel {
   }
 
   private renderEnemyUnitPanel(root: HTMLElement, st: CommandPanelSyncState): void {
-    const enemy = st.inspectedEnemyUnit!;
+    const other = st.inspectedEnemyUnit!;
+    const isAlly = st.inspectedUnitIsAlly;
     root.replaceChildren();
 
     const header = document.createElement('div');
@@ -511,18 +512,18 @@ export class CommandPanel {
 
     const title = document.createElement('span');
     title.className = 'cmd-title';
-    title.textContent = t(`unit_${enemy.type}` as TranslationKey, this.locale);
+    title.textContent = t(`unit_${other.type}` as TranslationKey, this.locale);
     titleWrap.appendChild(title);
 
     const badge = document.createElement('span');
-    badge.className = 'cmd-enemy-badge';
-    badge.textContent = t('panelEnemyTag', this.locale);
+    badge.className = isAlly ? 'cmd-ally-badge' : 'cmd-enemy-badge';
+    badge.textContent = t(isAlly ? 'panelAllyTag' : 'panelEnemyTag', this.locale);
     titleWrap.appendChild(badge);
     header.appendChild(titleWrap);
 
     const hpSpan = document.createElement('span');
-    hpSpan.className = 'cmd-hp cmd-hp-enemy';
-    hpSpan.textContent = `HP ${Math.ceil(enemy.hp)}/${enemy.maxHp}`;
+    hpSpan.className = isAlly ? 'cmd-hp' : 'cmd-hp cmd-hp-enemy';
+    hpSpan.textContent = `HP ${Math.ceil(other.hp)}/${other.maxHp}`;
     this.hpEl = hpSpan;
     header.appendChild(hpSpan);
 
@@ -531,8 +532,10 @@ export class CommandPanel {
     const barWrap = document.createElement('div');
     barWrap.className = 'cmd-progress-track';
     const barFill = document.createElement('div');
-    barFill.className = 'cmd-progress-fill cmd-progress-hp-enemy';
-    barFill.style.width = `${Math.max(0, Math.min(100, (enemy.hp / enemy.maxHp) * 100))}%`;
+    barFill.className = isAlly
+      ? 'cmd-progress-fill cmd-progress-hp'
+      : 'cmd-progress-fill cmd-progress-hp-enemy';
+    barFill.style.width = `${Math.max(0, Math.min(100, (other.hp / other.maxHp) * 100))}%`;
     this.progressFillEl = barFill;
     barWrap.appendChild(barFill);
     root.appendChild(barWrap);
@@ -540,8 +543,8 @@ export class CommandPanel {
     const statsEl = document.createElement('div');
     statsEl.className = 'cmd-subtext';
     statsEl.textContent = t('panelStatsLine', this.locale, {
-      attack: enemy.attack,
-      range: enemy.range,
+      attack: other.attack,
+      range: other.range,
     });
     root.appendChild(statsEl);
   }
@@ -651,7 +654,8 @@ export class CommandPanel {
   private renderBuildingPanel(root: HTMLElement, st: CommandPanelSyncState): void {
     const building = st.selectedBuilding!;
     const stats = BUILDING_STATS[building.type];
-    const isEnemy = building.playerId !== 0;
+    const isOtherPlayer = building.playerId !== 0;
+    const isAlly = isOtherPlayer && st.selectedBuildingIsAlly;
     root.replaceChildren();
 
     const header = document.createElement('div');
@@ -665,28 +669,30 @@ export class CommandPanel {
     title.textContent = t(`building_${building.type}` as TranslationKey, this.locale);
     titleWrap.appendChild(title);
 
-    if (isEnemy) {
+    if (isOtherPlayer) {
       const badge = document.createElement('span');
-      badge.className = 'cmd-enemy-badge';
-      badge.textContent = t('panelEnemyTag', this.locale);
+      badge.className = isAlly ? 'cmd-ally-badge' : 'cmd-enemy-badge';
+      badge.textContent = t(isAlly ? 'panelAllyTag' : 'panelEnemyTag', this.locale);
       titleWrap.appendChild(badge);
     }
     header.appendChild(titleWrap);
 
     const hpSpan = document.createElement('span');
-    hpSpan.className = isEnemy ? 'cmd-hp cmd-hp-enemy' : 'cmd-hp';
+    hpSpan.className = isOtherPlayer && !isAlly ? 'cmd-hp cmd-hp-enemy' : 'cmd-hp';
     hpSpan.textContent = `HP ${Math.ceil(building.hp)}/${building.maxHp}`;
     this.hpEl = hpSpan;
     header.appendChild(hpSpan);
 
     root.appendChild(header);
 
-    // Strictly read-only inspection for enemy buildings
-    if (isEnemy) {
+    // Strictly read-only inspection for non-owned buildings (allies & enemies)
+    if (isOtherPlayer) {
       const barWrap = document.createElement('div');
       barWrap.className = 'cmd-progress-track';
       const barFill = document.createElement('div');
-      barFill.className = 'cmd-progress-fill cmd-progress-hp-enemy';
+      barFill.className = isAlly
+        ? 'cmd-progress-fill cmd-progress-hp'
+        : 'cmd-progress-fill cmd-progress-hp-enemy';
       barFill.style.width = `${Math.max(0, Math.min(100, (building.hp / building.maxHp) * 100))}%`;
       this.progressFillEl = barFill;
       barWrap.appendChild(barFill);

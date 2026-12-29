@@ -1,11 +1,11 @@
 import './style.css';
 import Phaser from 'phaser';
 import { GameWorld, generateMap } from './core';
-import { SIMULATION_CONFIG, TERRAIN_VISUAL_CONFIG } from './data/config';
+import { TERRAIN_VISUAL_CONFIG } from './data/config';
 import { DEFAULT_LOCALE, nextLocale, type Locale } from './data/i18n';
-import { RESOURCE_GATHER_CONFIG } from './data/resources';
+import { createDefaultMatchConfig, type MatchConfig } from './data/match';
 import { MapScene } from './render/MapScene';
-import { CommandPanel, MapHud } from './ui';
+import { CommandPanel, MainMenu, MapHud } from './ui';
 
 interface KeyboardLockNavigator extends Navigator {
   readonly keyboard?: {
@@ -70,14 +70,22 @@ async function toggleFullscreen(): Promise<void> {
   }
 }
 
+function buildWorldFromConfig(config: MatchConfig): GameWorld {
+  const gameMap = generateMap(config.seed, {
+    mapSize: config.mapSize,
+    playerCount: config.players.length,
+  });
+  const world = new GameWorld(gameMap, config.seed);
+  world.setupInitialMatch({ matchConfig: config });
+  return world;
+}
+
 let currentLocale: Locale = DEFAULT_LOCALE;
-const gameMap = generateMap(SIMULATION_CONFIG.defaultSeed);
-const world = new GameWorld(gameMap, SIMULATION_CONFIG.defaultSeed);
-// Standard match start per KEHOACH.md: 1 Town Center, 3 villagers, 200W/200F/100G/100S each
-world.setupInitialMatch({
-  player0Villagers: RESOURCE_GATHER_CONFIG.standardStartingVillagers,
-  player1Villagers: RESOURCE_GATHER_CONFIG.standardStartingVillagers,
-});
+let activeMatchConfig: MatchConfig = createDefaultMatchConfig();
+let hasStartedMatch = false;
+let matchEnded = false;
+
+const initialWorld = buildWorldFromConfig(activeMatchConfig);
 
 const commandPanel = new CommandPanel({
   onStartBuild: (buildingType) => {
@@ -106,12 +114,39 @@ const commandPanel = new CommandPanel({
   },
 });
 
-const hud = new MapHud({
-  onToggleLocale: () => {
-    currentLocale = nextLocale(currentLocale);
-    hud.setLocale(currentLocale);
-    commandPanel.setLocale(currentLocale);
+const toggleAllLocales = (): void => {
+  currentLocale = nextLocale(currentLocale);
+  hud.setLocale(currentLocale);
+  commandPanel.setLocale(currentLocale);
+  mainMenu.setLocale(currentLocale);
+};
+
+const launchMatch = (config: MatchConfig): void => {
+  activeMatchConfig = config;
+  hasStartedMatch = true;
+  matchEnded = false;
+  hud.hideMatchModal();
+  const freshWorld = buildWorldFromConfig(config);
+  mapScene.startNewMatch(freshWorld, config);
+  mapScene.setSimulationPaused(false);
+  hud.setGameSpeed(mapScene.getGameSpeed());
+};
+
+const mainMenu = new MainMenu(
+  {
+    onStartMatch: (config) => {
+      launchMatch(config);
+    },
+    onResumeMatch: () => {
+      mapScene.setSimulationPaused(false);
+    },
+    onToggleLocale: toggleAllLocales,
   },
+  activeMatchConfig
+);
+
+const hud = new MapHud({
+  onToggleLocale: toggleAllLocales,
   onToggleEdgeScroll: () => {
     mapScene.setEdgeScrollEnabled(!mapScene.isEdgeScrollEnabled());
   },
@@ -120,6 +155,11 @@ const hud = new MapHud({
   },
   onResetCamera: () => {
     mapScene.resetCameraToHome();
+  },
+  onOpenMenu: () => {
+    mapScene.setSimulationPaused(true);
+    hud.hideMatchModal();
+    mainMenu.open(hasStartedMatch && !matchEnded);
   },
   onZoomIn: () => {
     mapScene.zoomByStep(1);
@@ -140,7 +180,7 @@ const hud = new MapHud({
     mapScene.issueSurrender();
   },
   onPlayAgain: () => {
-    window.location.reload();
+    launchMatch(activeMatchConfig);
   },
 });
 
@@ -154,53 +194,65 @@ document.addEventListener('fullscreenchange', () => {
   }
 });
 
-const mapScene = new MapScene(world, {
-  onHoverTile: (info) => {
-    hud.setHoverInfo(info);
+const mapScene = new MapScene(
+  initialWorld,
+  {
+    onHoverTile: (info) => {
+      hud.setHoverInfo(info);
+    },
+    onSelectionChange: (selectedUnits) => {
+      hud.setSelectedUnits(selectedUnits);
+    },
+    onSelectedBuildingChange: (building, isAlly) => {
+      hud.setSelectedBuilding(building, isAlly);
+    },
+    onSelectedResourceChange: (resource) => {
+      hud.setSelectedResource(resource);
+    },
+    onInspectedEnemyUnitChange: (unit, isAlly) => {
+      hud.setInspectedEnemyUnit(unit, isAlly);
+    },
+    onInspectedWildlifeChange: (animal) => {
+      hud.setInspectedWildlife(animal);
+    },
+    onSelectionBoxChange: (box) => {
+      hud.setSelectionBox(box);
+    },
+    onCameraChange: (snapshot) => {
+      hud.setCameraState(snapshot.view.zoom, snapshot.edgeScrollEnabled);
+    },
+    onResourcesChange: (resources) => {
+      hud.setResources(resources);
+    },
+    onPopulationChange: (population) => {
+      hud.setPopulation(population);
+    },
+    onAgeChange: (age) => {
+      hud.setPlayerAge(age);
+    },
+    onNotification: (code) => {
+      hud.showNotification(code);
+    },
+    onCommandPanelSync: (state) => {
+      commandPanel.update(state);
+    },
+    onSpectatorChange: (spectating) => {
+      hud.setSpectating(spectating);
+    },
+    onMatchOutcomeChange: (outcome, player0WasEliminated) => {
+      matchEnded = outcome.status === 'ended';
+      hud.setMatchOutcome(outcome, player0WasEliminated);
+    },
   },
-  onSelectionChange: (selectedUnits) => {
-    hud.setSelectedUnits(selectedUnits);
-  },
-  onSelectedBuildingChange: (building) => {
-    hud.setSelectedBuilding(building);
-  },
-  onSelectedResourceChange: (resource) => {
-    hud.setSelectedResource(resource);
-  },
-  onInspectedEnemyUnitChange: (enemy) => {
-    hud.setInspectedEnemyUnit(enemy);
-  },
-  onInspectedWildlifeChange: (animal) => {
-    hud.setInspectedWildlife(animal);
-  },
-  onSelectionBoxChange: (box) => {
-    hud.setSelectionBox(box);
-  },
-  onCameraChange: (snapshot) => {
-    hud.setCameraState(snapshot.view.zoom, snapshot.edgeScrollEnabled);
-  },
-  onResourcesChange: (resources) => {
-    hud.setResources(resources);
-  },
-  onPopulationChange: (population) => {
-    hud.setPopulation(population);
-  },
-  onAgeChange: (age) => {
-    hud.setPlayerAge(age);
-  },
-  onNotification: (code) => {
-    hud.showNotification(code);
-  },
-  onCommandPanelSync: (state) => {
-    commandPanel.update(state);
-  },
-  onMatchOutcomeChange: (outcome) => {
-    hud.setMatchOutcome(outcome);
-  },
-});
+  activeMatchConfig
+);
+
+// Start paused behind the Main Menu until the user clicks "Start New Game"
+mapScene.setSimulationPaused(true);
 
 hud.setLocale(currentLocale);
 commandPanel.setLocale(currentLocale);
+mainMenu.setLocale(currentLocale);
 
 const gameConfig: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,

@@ -115,7 +115,6 @@ export function placeSymmetricResourceCluster(
     return true;
   };
 
-  // Try candidate anchor tiles around the requested angle and distance band
   let anchor: TilePos | null = null;
   for (let attempt = 0; attempt < 40; attempt += 1) {
     const angleSpread = attempt < 12 ? 0.35 : Math.PI;
@@ -133,7 +132,6 @@ export function placeSymmetricResourceCluster(
     return 0;
   }
 
-  // Expand a compact contiguous cluster of `spec.count` tiles via BFS
   const placed: TilePos[] = [];
   const visited = new Set<number>();
   const queue: TilePos[] = [anchor];
@@ -146,7 +144,6 @@ export function placeSymmetricResourceCluster(
     }
     placed.push(curr);
 
-    // Shuffle cardinal neighbors deterministically so clusters look organic
     const dirOrder = [...CARDINAL_DIRS];
     for (let i = dirOrder.length - 1; i > 0; i -= 1) {
       const j = rng.nextInt(0, i + 1);
@@ -177,9 +174,84 @@ export function placeSymmetricResourceCluster(
 }
 
 /**
+ * Places a contiguous resource cluster around a single Town Center (used for 3-4 player maps
+ * and extra midfield resource deposits on large/huge maps).
+ */
+export function placeResourceClusterAroundCenter(
+  map: GameMap,
+  tcCenter: GridPos,
+  allTcCenters: readonly GridPos[],
+  spec: ClusterSpec,
+  rng: SeededRng,
+  onPlaceTile: (type: ResourceType, tx: number, ty: number) => void
+): number {
+  const minClearSq = RESOURCE_GEN_CONFIG.tcClearRadius ** 2;
+
+  const isValidTile = (tx: number, ty: number): boolean => {
+    if (tx < 1 || tx >= map.width - 1 || ty < 1 || ty >= map.height - 1) return false;
+    if (!map.isPassable(tx, ty)) return false;
+    for (const c of allTcCenters) {
+      const dSq = (tx + 0.5 - c.x) ** 2 + (ty + 0.5 - c.y) ** 2;
+      if (dSq < minClearSq) return false;
+    }
+    return true;
+  };
+
+  let anchor: TilePos | null = null;
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    const angleSpread = attempt < 15 ? 0.35 : Math.PI;
+    const angle = spec.angleRad + rng.nextFloat(-angleSpread, angleSpread);
+    const dist = rng.nextFloat(spec.minDist, spec.maxDist + (attempt > 24 ? 3 : 0));
+    const tx = Math.round(tcCenter.x + Math.cos(angle) * dist - 0.5);
+    const ty = Math.round(tcCenter.y + Math.sin(angle) * dist - 0.5);
+    if (isValidTile(tx, ty)) {
+      anchor = { tx, ty };
+      break;
+    }
+  }
+
+  if (!anchor) {
+    return 0;
+  }
+
+  const placed: TilePos[] = [];
+  const visited = new Set<number>();
+  const queue: TilePos[] = [anchor];
+  visited.add(anchor.ty * map.width + anchor.tx);
+
+  while (queue.length > 0 && placed.length < spec.count) {
+    const curr = queue.shift()!;
+    if (!isValidTile(curr.tx, curr.ty)) continue;
+    placed.push(curr);
+
+    const dirOrder = [...CARDINAL_DIRS];
+    for (let i = dirOrder.length - 1; i > 0; i -= 1) {
+      const j = rng.nextInt(0, i + 1);
+      const tmp = dirOrder[i]!;
+      dirOrder[i] = dirOrder[j]!;
+      dirOrder[j] = tmp;
+    }
+
+    for (const [dx, dy] of dirOrder) {
+      const nx = curr.tx + dx;
+      const ny = curr.ty + dy;
+      const key = ny * map.width + nx;
+      if (!visited.has(key) && isValidTile(nx, ny)) {
+        visited.add(key);
+        queue.push({ tx: nx, ty: ny });
+      }
+    }
+  }
+
+  for (const tile of placed) {
+    onPlaceTile(spec.type, tile.tx, tile.ty);
+  }
+  return placed.length;
+}
+
+/**
  * Carves one symmetric shallow fishing pond (2x2 water + 1-tile passable grass ring around it)
- * at pondMinDist..pondMaxDist from each Town Center, then populates shore fish spots on those
- * water tiles so villagers can fish directly from the bank.
+ * for 2-player maps.
  */
 export function placeSymmetricFishingPond(
   map: GameMap,
@@ -197,7 +269,6 @@ export function placeSymmetricFishingPond(
   ];
 
   const isValidPondOrigin = (ox: number, oy: number): boolean => {
-    // Check 4x4 padded area (the 2x2 pond + 1-tile grass shoreline ring) on both sides
     for (let dy = -1; dy <= 2; dy += 1) {
       for (let dx = -1; dx <= 2; dx += 1) {
         const tx = ox + dx;
@@ -255,5 +326,72 @@ export function placeSymmetricFishingPond(
     onPlaceFish(mx, my);
   }
 
+  return fishCount;
+}
+
+/**
+ * Carves one shallow 2x2 fishing pond near a single player's Town Center (for 3-4 player maps).
+ */
+export function placeFishingPondAroundCenter(
+  map: GameMap,
+  tcCenter: GridPos,
+  allTcCenters: readonly GridPos[],
+  angleRad: number,
+  rng: SeededRng,
+  onPlaceFish: (tx: number, ty: number) => void
+): number {
+  const pondOffsets: readonly (readonly [number, number])[] = [
+    [0, 0],
+    [1, 0],
+    [0, 1],
+    [1, 1],
+  ];
+
+  const isValidOrigin = (ox: number, oy: number): boolean => {
+    for (let dy = -1; dy <= 2; dy += 1) {
+      for (let dx = -1; dx <= 2; dx += 1) {
+        const tx = ox + dx;
+        const ty = oy + dy;
+        if (tx < 2 || tx >= map.width - 2 || ty < 2 || ty >= map.height - 2) return false;
+        if (!map.isPassable(tx, ty)) return false;
+        for (const c of allTcCenters) {
+          if (Math.hypot(tx + 0.5 - c.x, ty + 0.5 - c.y) < 7) return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  let origin: TilePos | null = null;
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    const spread = attempt < 18 ? 0.5 : Math.PI;
+    const angle = angleRad + rng.nextFloat(-spread, spread);
+    const dist = rng.nextFloat(
+      RESOURCE_GEN_CONFIG.pondMinDist,
+      RESOURCE_GEN_CONFIG.pondMaxDist + (attempt > 30 ? 3 : 0)
+    );
+    const ox = Math.round(tcCenter.x + Math.cos(angle) * dist - 1);
+    const oy = Math.round(tcCenter.y + Math.sin(angle) * dist - 1);
+    if (isValidOrigin(ox, oy)) {
+      origin = { tx: ox, ty: oy };
+      break;
+    }
+  }
+
+  if (!origin) return 0;
+
+  const pondTiles: TilePos[] = [];
+  for (const [dx, dy] of pondOffsets) {
+    const tx = origin.tx + dx;
+    const ty = origin.ty + dy;
+    map.setTerrain(tx, ty, 'water');
+    pondTiles.push({ tx, ty });
+  }
+
+  const fishCount = Math.min(RESOURCE_GEN_CONFIG.pondFishCount, pondTiles.length);
+  for (let i = 0; i < fishCount; i += 1) {
+    const t = pondTiles[i]!;
+    onPlaceFish(t.tx, t.ty);
+  }
   return fishCount;
 }

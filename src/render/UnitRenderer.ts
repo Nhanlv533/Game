@@ -1,8 +1,14 @@
 import Phaser from 'phaser';
-import type { Projectile, Unit, Wildlife } from '../core';
+import type { PlayerId, Projectile, Unit, Wildlife } from '../core';
 import { ISO_CONFIG, SELECTION_CONFIG } from '../data/config';
+import type { PlayerColorId } from '../data/match';
 import { RESOURCE_STATS } from '../data/resources';
-import { PLAYER_COLORS, UNIT_STATS } from '../data/units';
+import {
+  getVisualPaletteForColor,
+  PLAYER_COLORS,
+  UNIT_STATS,
+  type PlayerVisualPalette,
+} from '../data/units';
 import { gridToWorld } from './iso';
 
 interface OrderMarker {
@@ -36,13 +42,18 @@ export class UnitRenderer {
     projectiles: readonly Projectile[] = [],
     inspectedEnemyUnitId: number | null = null,
     wildlife: readonly Wildlife[] = [],
-    inspectedWildlifeId: number | null = null
+    inspectedWildlifeId: number | null = null,
+    getPlayerColor?: (playerId: PlayerId) => PlayerColorId,
+    isAlly?: (playerId: PlayerId) => boolean
   ): void {
     this.animTimeMs += deltaMs;
     this.graphics.clear();
     this.fxGraphics.clear();
 
     this.drawMoveMarkers(deltaMs);
+
+    const resolvePalette = (playerId: PlayerId): PlayerVisualPalette =>
+      getPlayerColor ? getVisualPaletteForColor(getPlayerColor(playerId)) : PLAYER_COLORS[playerId];
 
     // Depth sort units and wildlife back-to-front by isometric depth (x + y)
     const renderItems: {
@@ -66,7 +77,9 @@ export class UnitRenderer {
         this.drawUnit(
           item.unit,
           selectedIds.has(item.unit.id),
-          item.unit.id === inspectedEnemyUnitId
+          item.unit.id === inspectedEnemyUnitId,
+          resolvePalette(item.unit.playerId),
+          isAlly ? isAlly(item.unit.playerId) : item.unit.playerId === 0
         );
       } else if (item.animal) {
         this.drawWildlife(item.animal, item.animal.id === inspectedWildlifeId);
@@ -74,7 +87,7 @@ export class UnitRenderer {
     }
 
     for (const projectile of projectiles) {
-      this.drawProjectile(projectile);
+      this.drawProjectile(projectile, resolvePalette(projectile.playerId));
     }
   }
 
@@ -107,10 +120,15 @@ export class UnitRenderer {
     }
   }
 
-  private drawUnit(unit: Unit, isSelected: boolean, isInspectedEnemy: boolean): void {
+  private drawUnit(
+    unit: Unit,
+    isSelected: boolean,
+    isInspectedOther: boolean,
+    palette: PlayerVisualPalette,
+    isAlliedToHuman: boolean
+  ): void {
     const pos = gridToWorld(unit.x, unit.y, ISO_CONFIG);
     const stats = UNIT_STATS[unit.type];
-    const palette = PLAYER_COLORS[unit.playerId];
     const g = this.graphics;
 
     const footX = pos.wx;
@@ -130,8 +148,9 @@ export class UnitRenderer {
     if (isSelected) {
       g.lineStyle(2, SELECTION_CONFIG.selectionRingColor, SELECTION_CONFIG.selectionRingAlpha);
       g.strokeEllipse(footX, pos.wy, r * 2.8, r * 1.45);
-    } else if (isInspectedEnemy) {
-      g.lineStyle(2, 0xff6b6b, 0.95);
+    } else if (isInspectedOther) {
+      const ringColor = isAlliedToHuman ? 0x2dd4bf : 0xff6b6b;
+      g.lineStyle(2, ringColor, 0.95);
       g.strokeEllipse(footX, pos.wy, r * 2.8, r * 1.45);
     }
 
@@ -177,7 +196,7 @@ export class UnitRenderer {
 
     // Unit HP bar (shown when damaged, selected, or inspected)
     const hpRatio = Math.max(0, Math.min(1, unit.hp / unit.maxHp));
-    if (isSelected || isInspectedEnemy || hpRatio < 0.999) {
+    if (isSelected || isInspectedOther || hpRatio < 0.999) {
       const fx = this.fxGraphics;
       const barW = Math.max(18, r * 2.4);
       const barH = 3.5;
@@ -192,7 +211,7 @@ export class UnitRenderer {
     }
   }
 
-  private drawProjectile(projectile: Projectile): void {
+  private drawProjectile(projectile: Projectile, palette: PlayerVisualPalette): void {
     const fx = this.fxGraphics;
     const head = gridToWorld(projectile.x, projectile.y, ISO_CONFIG);
     const tailGridX = projectile.x - (projectile.vx / projectile.speed) * 0.35;
@@ -201,7 +220,6 @@ export class UnitRenderer {
 
     // Subtle visual flight height above ground
     const heightOffset = 12;
-    const palette = PLAYER_COLORS[projectile.playerId];
 
     // Shadow on ground
     fx.lineStyle(1.2, 0x000000, 0.28);

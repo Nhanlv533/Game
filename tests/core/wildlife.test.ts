@@ -68,8 +68,8 @@ describe('Stage 6 Ecosystem: Shore Fish, Chickens/Ducks, Predator Lions & Conser
     expect(ducks.length).toBeGreaterThanOrEqual(4);
     expect(lions.length).toBe(WILDLIFE_GEN_CONFIG.lionPairs * 2);
 
-    const tc0 = world.map.spawns[0];
-    const tc1 = world.map.spawns[1];
+    const tc0 = world.map.spawns[0]!;
+    const tc1 = world.map.spawns[1]!;
     for (const lion of lions) {
       const d0 = Math.hypot(lion.x - (tc0.tx + 0.5), lion.y - (tc0.ty + 0.5));
       const d1 = Math.hypot(lion.x - (tc1.tx + 0.5), lion.y - (tc1.ty + 0.5));

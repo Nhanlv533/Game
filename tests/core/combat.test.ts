@@ -231,9 +231,9 @@ describe('Stage 5: Combat, Counter Triangle, Projectiles, Watchtowers & Victory/
 
     expect(world.getBuilding(enemyTc1.id)).toBeUndefined();
     // Still playing because enemyTc2 is completed
-    expect(world.getMatchOutcome()).toEqual({ status: 'playing', winner: null, reason: null });
+    expect(world.getMatchOutcome()).toMatchObject({ status: 'playing', winner: null, reason: null });
 
-    // Now weaken and destroy enemyTc2 (even though enemyUnfinishedTc still exists!)
+    // Now weaken and destroy enemyTc2 (even though enemyUnfinishedTc still existed before collapse!)
     enemyTc2.hp = 40;
     const killer = world.spawnUnit(0, 'cavalry', 21.4, 23);
     world.enqueueCommand({
@@ -245,8 +245,9 @@ describe('Stage 5: Combat, Counter Triangle, Projectiles, Watchtowers & Victory/
     stepSeconds(world, 8);
 
     expect(world.getBuilding(enemyTc2.id)).toBeUndefined();
-    expect(world.getBuilding(enemyUnfinishedTc.id)).toBeDefined();
-    expect(world.getMatchOutcome()).toEqual({
+    expect(world.isPlayerEliminated(1)).toBe(true);
+    expect(world.getBuilding(enemyUnfinishedTc.id)).toBeUndefined();
+    expect(world.getMatchOutcome()).toMatchObject({
       status: 'ended',
       winner: 0,
       reason: 'town_center_destroyed',
@@ -270,7 +271,7 @@ describe('Stage 5: Combat, Counter Triangle, Projectiles, Watchtowers & Victory/
       targetBuildingId: myTc.id,
     });
     stepSeconds(worldDefeat, 5);
-    expect(worldDefeat.getMatchOutcome()).toEqual({
+    expect(worldDefeat.getMatchOutcome()).toMatchObject({
       status: 'ended',
       winner: 1,
       reason: 'town_center_destroyed',
@@ -282,7 +283,7 @@ describe('Stage 5: Combat, Counter Triangle, Projectiles, Watchtowers & Victory/
     worldSurrender.addBuilding(1, 'town_center', 14, 14, true);
     worldSurrender.enqueueCommand({ type: 'surrender', playerId: 0 });
     worldSurrender.step(DT);
-    expect(worldSurrender.getMatchOutcome()).toEqual({
+    expect(worldSurrender.getMatchOutcome()).toMatchObject({
       status: 'ended',
       winner: 1,
       reason: 'surrender',

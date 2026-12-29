@@ -20,6 +20,7 @@ import {
   SIMULATION_CONFIG,
   TERRAIN_VISUAL_CONFIG,
 } from '../data/config';
+import type { MatchConfig } from '../data/match';
 import type { ResourcePool, ResourceSourceKind, ResourceType } from '../data/resources';
 import type { UnitType } from '../data/units';
 import {
@@ -50,8 +51,10 @@ export interface HoverTileInfo {
 export interface CommandPanelSyncState {
   readonly selectedUnits: readonly Unit[];
   readonly selectedBuilding: Building | null;
+  readonly selectedBuildingIsAlly: boolean;
   readonly selectedResource: ResourceNode | null;
   readonly inspectedEnemyUnit: Unit | null;
+  readonly inspectedUnitIsAlly: boolean;
   readonly inspectedWildlife: Wildlife | null;
   readonly placementBuildingType: BuildingType | null;
   readonly attackMoveMode: boolean;
@@ -64,9 +67,9 @@ export interface CommandPanelSyncState {
 export interface MapSceneCallbacks {
   readonly onHoverTile?: (info: HoverTileInfo) => void;
   readonly onSelectionChange?: (selectedUnits: readonly Unit[]) => void;
-  readonly onSelectedBuildingChange?: (building: Building | null) => void;
+  readonly onSelectedBuildingChange?: (building: Building | null, isAlly: boolean) => void;
   readonly onSelectedResourceChange?: (resource: ResourceNode | null) => void;
-  readonly onInspectedEnemyUnitChange?: (unit: Unit | null) => void;
+  readonly onInspectedEnemyUnitChange?: (unit: Unit | null, isAlly: boolean) => void;
   readonly onInspectedWildlifeChange?: (animal: Wildlife | null) => void;
   readonly onSelectionBoxChange?: (box: SelectionBoxRect | null) => void;
   readonly onCameraChange?: (snapshot: CameraSnapshot) => void;
@@ -75,11 +78,11 @@ export interface MapSceneCallbacks {
   readonly onAgeChange?: (age: 1 | 2) => void;
   readonly onNotification?: (code: NotificationCode) => void;
   readonly onCommandPanelSync?: (state: CommandPanelSyncState) => void;
-  readonly onMatchOutcomeChange?: (outcome: MatchOutcome) => void;
+  readonly onMatchOutcomeChange?: (outcome: MatchOutcome, player0WasEliminated: boolean) => void;
+  readonly onSpectatorChange?: (spectating: boolean) => void;
 }
 
-const LEFT_MAP_TEXTURE_KEY = 'iso-map-left';
-const RIGHT_MAP_TEXTURE_KEY = 'iso-map-right';
+const MAP_CHUNK_MAX_PX = 2048;
 const ATTACK_MARKER_COLOR = 0xff6b6b;
 const HUNT_MARKER_COLOR = 0xff9f43;
 
@@ -92,11 +95,14 @@ function getPlacementOriginTile(buildingType: BuildingType, cursorTile: TilePos)
 }
 
 export class MapScene extends Phaser.Scene {
-  private readonly world: GameWorld;
+  private world: GameWorld;
+  private matchConfig: MatchConfig | null;
   private readonly callbacks: MapSceneCallbacks;
   private readonly clock = new FixedClock();
-  private readonly aiController: AiController;
+  private aiControllers: AiController[] = [];
 
+  private mapChunkImages: Phaser.GameObjects.Image[] = [];
+  private mapChunkTextureKeys: string[] = [];
   private cameraController!: CameraController;
   private selectionController!: SelectionController;
   private overlayGraphics!: Phaser.GameObjects.Graphics;
@@ -111,17 +117,79 @@ export class MapScene extends Phaser.Scene {
   private lastCommandPanelSnapshot = '';
   private lastPlayerAge: 1 | 2 = 1;
   private lastMatchStatus: MatchOutcome['status'] = 'playing';
+  private lastSpectating = false;
   private gameSpeed: number = SIMULATION_CONFIG.defaultSpeed;
+  private simulationPaused = false;
+  private sceneCreated = false;
 
-  constructor(world: GameWorld, callbacks: MapSceneCallbacks = {}) {
+  constructor(
+    world: GameWorld,
+    callbacks: MapSceneCallbacks = {},
+    matchConfig: MatchConfig | null = null
+  ) {
     super({ key: 'MapScene' });
     this.world = world;
     this.callbacks = callbacks;
-    this.aiController = new AiController(1, world.map.seed ^ 0x51a7);
+    this.matchConfig = matchConfig;
+    this.rebuildAiControllers();
+  }
+
+  private rebuildAiControllers(): void {
+    this.aiControllers = [];
+    const seedBase = this.world.map.seed;
+    if (this.matchConfig) {
+      let idx = 0;
+      for (const slot of this.matchConfig.players) {
+        if (slot.isHuman) continue;
+        idx += 1;
+        this.aiControllers.push(
+          new AiController(slot.playerId, (seedBase ^ (0x51a7 * idx)) >>> 0, slot.difficulty)
+        );
+      }
+    } else {
+      for (const pid of this.world.getActivePlayers()) {
+        if (pid === 0) continue;
+        this.aiControllers.push(new AiController(pid, (seedBase ^ (0x51a7 * pid)) >>> 0, 'normal'));
+      }
+    }
+  }
+
+  setSimulationPaused(paused: boolean): void {
+    this.simulationPaused = paused;
+  }
+
+  isSimulationPaused(): boolean {
+    return this.simulationPaused;
+  }
+
+  startNewMatch(world: GameWorld, matchConfig: MatchConfig): void {
+    this.world = world;
+    this.matchConfig = matchConfig;
+    this.clock.reset();
+    this.rebuildAiControllers();
+    this.hoveredTile = null;
+    this.hoveredPointerInside = false;
+    this.selectedTile = null;
+    this.overlayDirty = true;
+    this.lastResourceSnapshot = '';
+    this.lastPopulationSnapshot = '';
+    this.lastCommandPanelSnapshot = '';
+    this.lastPlayerAge = this.world.getPlayerAge(0);
+    this.lastMatchStatus = 'playing';
+    this.lastSpectating = false;
+
+    if (!this.sceneCreated) {
+      return;
+    }
+
+    this.selectionController.destroy();
+    this.cameraController.destroy();
+    this.bakeStaticMapTextures();
+    this.initControllersAndEmitState();
   }
 
   create(): void {
-    const gameMap = this.world.map;
+    this.sceneCreated = true;
     this.cameras.main.setBackgroundColor(TERRAIN_VISUAL_CONFIG.backgroundColor);
 
     this.bakeStaticMapTextures();
@@ -132,8 +200,27 @@ export class MapScene extends Phaser.Scene {
     this.entityRenderer = new WorldEntityRenderer(this, 15, 24);
     this.unitRenderer = new UnitRenderer(this, 20);
 
+    this.initControllersAndEmitState();
+
+    this.scale.on('resize', (gameSize: Phaser.Structs.Size) => {
+      this.cameraController?.setViewport(gameSize.width, gameSize.height);
+    });
+
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.sceneCreated = false;
+      this.game.canvas.style.cursor = '';
+      this.selectionController?.destroy();
+      this.cameraController?.destroy();
+      this.entityRenderer?.destroy();
+      this.unitRenderer?.destroy();
+    });
+  }
+
+  private initControllersAndEmitState(): void {
+    const gameMap = this.world.map;
     const bounds = getMapWorldBounds(gameMap.width, gameMap.height, ISO_CONFIG);
-    const homeWorld = tileCenterToWorld(gameMap.spawns[0].tx, gameMap.spawns[0].ty, ISO_CONFIG);
+    const spawn0 = gameMap.spawns[0]!;
+    const homeWorld = tileCenterToWorld(spawn0.tx, spawn0.ty, ISO_CONFIG);
 
     const initialView: CameraView = {
       centerX: homeWorld.wx,
@@ -207,7 +294,8 @@ export class MapScene extends Phaser.Scene {
         },
         onSelectedBuildingChange: (buildingId) => {
           const building = buildingId !== null ? (this.world.getBuilding(buildingId) ?? null) : null;
-          this.callbacks.onSelectedBuildingChange?.(building);
+          const isAlly = building ? this.world.areAllies(0, building.playerId) : false;
+          this.callbacks.onSelectedBuildingChange?.(building, isAlly);
           this.emitCommandPanelIfChanged(true);
         },
         onSelectedResourceChange: (resourceId) => {
@@ -216,8 +304,9 @@ export class MapScene extends Phaser.Scene {
           this.emitCommandPanelIfChanged(true);
         },
         onInspectedEnemyUnitChange: (unitId) => {
-          const enemy = unitId !== null ? (this.world.getUnit(unitId) ?? null) : null;
-          this.callbacks.onInspectedEnemyUnitChange?.(enemy);
+          const other = unitId !== null ? (this.world.getUnit(unitId) ?? null) : null;
+          const isAlly = other ? this.world.areAllies(0, other.playerId) : false;
+          this.callbacks.onInspectedEnemyUnitChange?.(other, isAlly);
           this.emitCommandPanelIfChanged(true);
         },
         onInspectedWildlifeChange: (wildlifeId) => {
@@ -288,39 +377,32 @@ export class MapScene extends Phaser.Scene {
       edgeScrollEnabled: this.cameraController.isEdgeScrollEnabled(),
     });
     this.callbacks.onSelectionChange?.([]);
-    this.callbacks.onSelectedBuildingChange?.(null);
+    this.callbacks.onSelectedBuildingChange?.(null, false);
     this.callbacks.onSelectedResourceChange?.(null);
-    this.callbacks.onInspectedEnemyUnitChange?.(null);
+    this.callbacks.onInspectedEnemyUnitChange?.(null, false);
     this.callbacks.onInspectedWildlifeChange?.(null);
     this.lastPlayerAge = this.world.getPlayerAge(0);
     this.callbacks.onAgeChange?.(this.lastPlayerAge);
-    this.callbacks.onMatchOutcomeChange?.(this.world.getMatchOutcome());
+    this.callbacks.onSpectatorChange?.(false);
+    this.callbacks.onMatchOutcomeChange?.(this.world.getMatchOutcome(), false);
     this.emitResourcesIfChanged();
     this.emitPopulationIfChanged();
     this.emitCommandPanelIfChanged(true);
-
-    this.scale.on('resize', (gameSize: Phaser.Structs.Size) => {
-      this.cameraController.setViewport(gameSize.width, gameSize.height);
-    });
-
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-      this.game.canvas.style.cursor = '';
-      this.selectionController.destroy();
-      this.cameraController.destroy();
-      this.entityRenderer.destroy();
-      this.unitRenderer.destroy();
-    });
   }
 
   override update(_time: number, delta: number): void {
-    const stepped = this.clock.advance(
-      delta,
-      (_tick, dtSec) => {
-        this.aiController.update(this.world);
-        this.world.step(dtSec);
-      },
-      this.gameSpeed
-    );
+    const stepped = this.simulationPaused
+      ? 0
+      : this.clock.advance(
+          delta,
+          (_tick, dtSec) => {
+            for (const ai of this.aiControllers) {
+              ai.update(this.world);
+            }
+            this.world.step(dtSec);
+          },
+          this.gameSpeed
+        );
 
     if (stepped > 0) {
       // Remove any killed units or wildlife from selection / inspection
@@ -354,12 +436,23 @@ export class MapScene extends Phaser.Scene {
         this.callbacks.onAgeChange?.(age0);
       }
 
+      const spectating = this.world.isPlayerSpectating(0);
+      if (spectating !== this.lastSpectating) {
+        this.lastSpectating = spectating;
+        if (spectating) {
+          this.selectionController.cancelBuildPlacement();
+          this.selectionController.cancelAttackMoveMode();
+        }
+        this.callbacks.onSpectatorChange?.(spectating);
+      }
+
       const outcome = this.world.getMatchOutcome();
       if (outcome.status !== this.lastMatchStatus) {
         this.lastMatchStatus = outcome.status;
         this.selectionController.cancelBuildPlacement();
         this.selectionController.cancelAttackMoveMode();
-        this.callbacks.onMatchOutcomeChange?.(outcome);
+        this.callbacks.onSpectatorChange?.(false);
+        this.callbacks.onMatchOutcomeChange?.(outcome, this.world.isPlayerEliminated(0));
       }
 
       this.emitResourcesIfChanged();
@@ -367,8 +460,10 @@ export class MapScene extends Phaser.Scene {
       this.emitCommandPanelIfChanged(false);
     }
 
-    // Camera movement remains at real-time speed regardless of simulation speed
-    this.cameraController.update(delta / 1000);
+    // Camera movement remains at real-time speed when not paused by main menu
+    if (!this.simulationPaused) {
+      this.cameraController.update(delta / 1000);
+    }
 
     if (this.overlayDirty) {
       this.redrawOverlay();
@@ -376,6 +471,8 @@ export class MapScene extends Phaser.Scene {
     }
 
     const placementPreview = this.computePlacementPreview();
+    const getPlayerColor = (pid: 0 | 1 | 2 | 3) => this.world.getPlayerColorId(pid);
+    const isAlly = (pid: 0 | 1 | 2 | 3) => this.world.areAllies(0, pid);
 
     this.entityRenderer.render(
       this.world.getBuildings(),
@@ -383,7 +480,9 @@ export class MapScene extends Phaser.Scene {
       this.cameraController.getView(),
       this.selectionController.getSelectedBuildingId(),
       placementPreview,
-      this.selectionController.getSelectedResourceId()
+      this.selectionController.getSelectedResourceId(),
+      getPlayerColor,
+      isAlly
     );
 
     this.unitRenderer.render(
@@ -393,7 +492,9 @@ export class MapScene extends Phaser.Scene {
       this.world.getProjectiles(),
       this.selectionController.getInspectedEnemyUnitId(),
       this.world.getWildlife(),
-      this.selectionController.getInspectedWildlifeId()
+      this.selectionController.getInspectedWildlifeId(),
+      getPlayerColor,
+      isAlly
     );
   }
 
@@ -631,17 +732,17 @@ export class MapScene extends Phaser.Scene {
 
     const validSelectedIds = selectedUnits.map((u) => u.id);
 
-    // 0. Right-click directly on an enemy unit -> attack unit
+    // 0. Right-click directly on an enemy unit -> attack unit (never attack allies!)
     if (enemyUnitId !== null) {
-      const enemy = this.world.getUnit(enemyUnitId);
-      if (enemy && enemy.playerId !== 0 && enemy.hp > 0) {
+      const targetUnit = this.world.getUnit(enemyUnitId);
+      if (targetUnit && this.world.areEnemies(0, targetUnit.playerId) && targetUnit.hp > 0) {
         this.world.enqueueCommand({
           type: 'attack',
           playerId: 0,
           unitIds: validSelectedIds,
-          targetUnitId: enemy.id,
+          targetUnitId: targetUnit.id,
         });
-        const enemyWorld = gridToWorld(enemy.x, enemy.y, ISO_CONFIG);
+        const enemyWorld = gridToWorld(targetUnit.x, targetUnit.y, ISO_CONFIG);
         this.unitRenderer.addMoveMarker(enemyWorld.wx, enemyWorld.wy, ATTACK_MARKER_COLOR);
         return;
       }
@@ -671,9 +772,9 @@ export class MapScene extends Phaser.Scene {
     const nonVillagerIds = selectedUnits.filter((u) => u.type !== 'villager').map((u) => u.id);
 
     if (tile) {
-      // 1. Right-click on an enemy building -> attack building
+      // 1. Right-click on an enemy building -> attack building (never attack allied buildings!)
       const clickedBuilding = this.world.getBuildingAtTile(tile.tx, tile.ty);
-      if (clickedBuilding && clickedBuilding.playerId !== 0) {
+      if (clickedBuilding && this.world.areEnemies(0, clickedBuilding.playerId)) {
         this.world.enqueueCommand({
           type: 'attack',
           playerId: 0,
@@ -874,8 +975,14 @@ export class MapScene extends Phaser.Scene {
       this.callbacks.onCommandPanelSync({
         selectedUnits,
         selectedBuilding,
+        selectedBuildingIsAlly: selectedBuilding
+          ? this.world.areAllies(0, selectedBuilding.playerId)
+          : false,
         selectedResource,
         inspectedEnemyUnit,
+        inspectedUnitIsAlly: inspectedEnemyUnit
+          ? this.world.areAllies(0, inspectedEnemyUnit.playerId)
+          : false,
         inspectedWildlife,
         placementBuildingType,
         attackMoveMode,
@@ -893,34 +1000,52 @@ export class MapScene extends Phaser.Scene {
     cam.centerOn(view.centerX, view.centerY);
   }
 
+  private clearStaticMapChunks(): void {
+    for (const img of this.mapChunkImages) {
+      img.destroy();
+    }
+    this.mapChunkImages = [];
+    for (const key of this.mapChunkTextureKeys) {
+      if (this.textures.exists(key)) {
+        this.textures.remove(key);
+      }
+    }
+    this.mapChunkTextureKeys = [];
+  }
+
   private bakeStaticMapTextures(): void {
+    this.clearStaticMapChunks();
+
     const gameMap = this.world.map;
     const halfW = ISO_CONFIG.tileWidth * 0.5;
     const halfH = ISO_CONFIG.tileHeight * 0.5;
-    const leftWidth = gameMap.height * halfW;
-    const rightWidth = gameMap.width * halfW;
+    const minWorldX = -gameMap.height * halfW;
+    const totalWidth = (gameMap.width + gameMap.height) * halfW;
+    const minWorldY = -TERRAIN_VISUAL_CONFIG.canvasTopPadding;
     const totalHeight =
       (gameMap.width + gameMap.height) * halfH +
       TERRAIN_VISUAL_CONFIG.canvasTopPadding +
       TERRAIN_VISUAL_CONFIG.canvasBottomPadding;
 
-    this.renderHalfTexture(
-      LEFT_MAP_TEXTURE_KEY,
-      leftWidth,
-      totalHeight,
-      -leftWidth,
-      -TERRAIN_VISUAL_CONFIG.canvasTopPadding
-    );
-    this.renderHalfTexture(
-      RIGHT_MAP_TEXTURE_KEY,
-      rightWidth,
-      totalHeight,
-      0,
-      -TERRAIN_VISUAL_CONFIG.canvasTopPadding
-    );
+    const cols = Math.max(1, Math.ceil(totalWidth / MAP_CHUNK_MAX_PX));
+    const rows = Math.max(1, Math.ceil(totalHeight / MAP_CHUNK_MAX_PX));
+    const chunkW = Math.ceil(totalWidth / cols);
+    const chunkH = Math.ceil(totalHeight / rows);
+
+    for (let row = 0; row < rows; row += 1) {
+      for (let col = 0; col < cols; col += 1) {
+        const originX = minWorldX + col * chunkW;
+        const originY = minWorldY + row * chunkH;
+        const w = Math.min(chunkW, minWorldX + totalWidth - originX);
+        const h = Math.min(chunkH, minWorldY + totalHeight - originY);
+        if (w <= 0 || h <= 0) continue;
+        const key = `iso-map-chunk-${col}-${row}`;
+        this.renderMapChunkTexture(key, Math.ceil(w), Math.ceil(h), originX, originY);
+      }
+    }
   }
 
-  private renderHalfTexture(
+  private renderMapChunkTexture(
     key: string,
     width: number,
     height: number,
@@ -953,7 +1078,12 @@ export class MapScene extends Phaser.Scene {
         }
         const [top, right, bottom, left] = getTileDiamondVertices(tx, ty, ISO_CONFIG);
 
-        if (right.wx < worldOriginX - tileW || left.wx > worldOriginX + width + tileW) {
+        if (
+          right.wx < worldOriginX - tileW ||
+          left.wx > worldOriginX + width + tileW ||
+          bottom.wy < worldOriginY - tileH * 2 ||
+          top.wy > worldOriginY + height + tileH * 2
+        ) {
           continue;
         }
 
@@ -993,7 +1123,9 @@ export class MapScene extends Phaser.Scene {
     ctx.restore();
     canvasTexture.refresh();
 
-    this.add.image(worldOriginX, worldOriginY, key).setOrigin(0, 0).setDepth(0);
+    const img = this.add.image(worldOriginX, worldOriginY, key).setOrigin(0, 0).setDepth(0);
+    this.mapChunkImages.push(img);
+    this.mapChunkTextureKeys.push(key);
   }
 
   private redrawOverlay(): void {
