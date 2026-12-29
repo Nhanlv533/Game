@@ -243,6 +243,9 @@ const mapScene = new MapScene(
       matchEnded = outcome.status === 'ended';
       hud.setMatchOutcome(outcome, player0WasEliminated);
     },
+    onGameTimeChange: (seconds) => {
+      hud.setGameTime(seconds);
+    },
   },
   activeMatchConfig
 );

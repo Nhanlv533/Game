@@ -47,34 +47,10 @@
           <span id="res-age-pill" class="hud-age-pill" data-age="1">Đời 1</span>
         </div>
 
-        <div class="hud-panel hud-metrics">
-          <div class="hud-metric">
-            <span id="hud-units-label" class="hud-label">Đang chọn</span>
-            <span id="hud-units-value" class="hud-value hud-value-accent">0 quân</span>
-          </div>
-          <div class="hud-divider"></div>
-          <div class="hud-metric hud-metric-hover">
-            <span id="hud-hover-label" class="hud-label">Đang trỏ</span>
-            <span id="hud-hover-value" class="hud-value">—</span>
-          </div>
-          <div class="hud-divider"></div>
-          <div class="hud-metric">
-            <span id="hud-zoom-label" class="hud-label">Thu phóng</span>
-            <div class="hud-zoom-group">
-              <button id="zoom-out-btn" class="hud-icon-btn" type="button" aria-label="Zoom out">−</button>
-              <span id="hud-zoom-value" class="hud-value">100%</span>
-              <button id="zoom-in-btn" class="hud-icon-btn" type="button" aria-label="Zoom in">+</button>
-            </div>
-          </div>
-          <div class="hud-divider"></div>
-          <div class="hud-metric hud-metric-speed">
-            <span id="hud-speed-label" class="hud-label">Tốc độ</span>
-            <div class="hud-zoom-group">
-              <button id="speed-down-btn" class="hud-icon-btn" type="button" aria-label="Decrease speed">−</button>
-              <button id="speed-cycle-btn" class="hud-speed-pill" type="button" title="Click to cycle x1..x10">1×</button>
-              <button id="speed-up-btn" class="hud-icon-btn" type="button" aria-label="Increase speed">+</button>
-            </div>
-          </div>
+        <div id="hud-timer-panel" class="hud-panel hud-timer" aria-label="Match timer">
+          <span class="hud-timer-icon" aria-hidden="true">⏱</span>
+          <span id="hud-timer-value" class="hud-timer-value">00:00</span>
+          <span id="hud-timer-speed" class="hud-timer-speed" data-fast="false">1×</span>
         </div>
 
         <div class="hud-panel hud-actions">
@@ -106,6 +82,35 @@
       </div>
 
       <footer id="hud-bottom">
+        <div class="hud-panel hud-metrics">
+          <div class="hud-metric">
+            <span id="hud-units-label" class="hud-label">Đang chọn</span>
+            <span id="hud-units-value" class="hud-value hud-value-accent">0 quân</span>
+          </div>
+          <div class="hud-divider"></div>
+          <div class="hud-metric hud-metric-hover">
+            <span id="hud-hover-label" class="hud-label">Đang trỏ</span>
+            <span id="hud-hover-value" class="hud-value">—</span>
+          </div>
+          <div class="hud-divider"></div>
+          <div class="hud-metric">
+            <span id="hud-zoom-label" class="hud-label">Thu phóng</span>
+            <div class="hud-zoom-group">
+              <button id="zoom-out-btn" class="hud-icon-btn" type="button" aria-label="Zoom out">−</button>
+              <span id="hud-zoom-value" class="hud-value">100%</span>
+              <button id="zoom-in-btn" class="hud-icon-btn" type="button" aria-label="Zoom in">+</button>
+            </div>
+          </div>
+          <div class="hud-divider"></div>
+          <div class="hud-metric hud-metric-speed">
+            <span id="hud-speed-label" class="hud-label">Tốc độ</span>
+            <div class="hud-zoom-group">
+              <button id="speed-down-btn" class="hud-icon-btn" type="button" aria-label="Decrease speed">−</button>
+              <button id="speed-cycle-btn" class="hud-speed-pill" type="button" title="Click to cycle x1..x10">1×</button>
+              <button id="speed-up-btn" class="hud-icon-btn" type="button" aria-label="Increase speed">+</button>
+            </div>
+          </div>
+        </div>
         <div id="hud-controls-hint" class="hud-hint"></div>
       </footer>
     </div>

@@ -80,6 +80,7 @@ export interface MapSceneCallbacks {
   readonly onCommandPanelSync?: (state: CommandPanelSyncState) => void;
   readonly onMatchOutcomeChange?: (outcome: MatchOutcome, player0WasEliminated: boolean) => void;
   readonly onSpectatorChange?: (spectating: boolean) => void;
+  readonly onGameTimeChange?: (seconds: number) => void;
 }
 
 const MAP_CHUNK_MAX_PX = 2048;
@@ -118,6 +119,7 @@ export class MapScene extends Phaser.Scene {
   private lastPlayerAge: 1 | 2 = 1;
   private lastMatchStatus: MatchOutcome['status'] = 'playing';
   private lastSpectating = false;
+  private lastGameSecond = -1;
   private gameSpeed: number = SIMULATION_CONFIG.defaultSpeed;
   private simulationPaused = false;
   private sceneCreated = false;
@@ -177,6 +179,7 @@ export class MapScene extends Phaser.Scene {
     this.lastPlayerAge = this.world.getPlayerAge(0);
     this.lastMatchStatus = 'playing';
     this.lastSpectating = false;
+    this.lastGameSecond = -1;
 
     if (!this.sceneCreated) {
       return;
@@ -385,6 +388,8 @@ export class MapScene extends Phaser.Scene {
     this.callbacks.onAgeChange?.(this.lastPlayerAge);
     this.callbacks.onSpectatorChange?.(false);
     this.callbacks.onMatchOutcomeChange?.(this.world.getMatchOutcome(), false);
+    this.lastGameSecond = Math.floor(this.world.getTick() / SIMULATION_CONFIG.tickRate);
+    this.callbacks.onGameTimeChange?.(this.lastGameSecond);
     this.emitResourcesIfChanged();
     this.emitPopulationIfChanged();
     this.emitCommandPanelIfChanged(true);
@@ -405,6 +410,11 @@ export class MapScene extends Phaser.Scene {
         );
 
     if (stepped > 0) {
+      const currentGameSecond = Math.floor(this.world.getTick() / SIMULATION_CONFIG.tickRate);
+      if (currentGameSecond !== this.lastGameSecond) {
+        this.lastGameSecond = currentGameSecond;
+        this.callbacks.onGameTimeChange?.(currentGameSecond);
+      }
       // Remove any killed units or wildlife from selection / inspection
       const aliveIds = new Set(this.world.getUnits().map((u) => u.id));
       const aliveWildlifeIds = new Set(this.world.getWildlife().map((w) => w.id));

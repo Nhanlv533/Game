@@ -29,6 +29,20 @@ export interface MapHudCallbacks {
   readonly onPlayAgain: () => void;
 }
 
+export function formatMatchTime(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const hours = Math.floor(clamped / 3600);
+  const minutes = Math.floor((clamped % 3600) / 60);
+  const seconds = clamped % 60;
+  const mm = String(minutes).padStart(2, '0');
+  const ss = String(seconds).padStart(2, '0');
+  if (hours > 0) {
+    const hh = String(hours).padStart(2, '0');
+    return `${hh}:${mm}:${ss}`;
+  }
+  return `${mm}:${ss}`;
+}
+
 export class MapHud {
   private locale: Locale = DEFAULT_LOCALE;
   private resources: Readonly<ResourcePool> = STARTING_RESOURCES;
@@ -38,6 +52,7 @@ export class MapHud {
     maxCap: BUILDING_CONFIG.maxPopulation,
   };
   private playerAge: 1 | 2 = 1;
+  private gameTimeSeconds = 0;
   private selectedUnits: readonly Unit[] = [];
   private selectedBuilding: Building | null = null;
   private selectedBuildingIsAlly = false;
@@ -79,6 +94,8 @@ export class MapHud {
   private readonly popLabelEl: HTMLElement | null;
   private readonly popValueEl: HTMLElement | null;
   private readonly agePillEl: HTMLElement | null;
+  private readonly timerValueEl: HTMLElement | null;
+  private readonly timerSpeedEl: HTMLElement | null;
 
   private readonly unitsLabelEl: HTMLElement | null;
   private readonly unitsValueEl: HTMLElement | null;
@@ -122,6 +139,8 @@ export class MapHud {
     this.popLabelEl = document.getElementById('res-pop-label');
     this.popValueEl = document.getElementById('res-pop-value');
     this.agePillEl = document.getElementById('res-age-pill');
+    this.timerValueEl = document.getElementById('hud-timer-value');
+    this.timerSpeedEl = document.getElementById('hud-timer-speed');
 
     this.unitsLabelEl = document.getElementById('hud-units-label');
     this.unitsValueEl = document.getElementById('hud-units-value');
@@ -190,6 +209,11 @@ export class MapHud {
   setPlayerAge(age: 1 | 2): void {
     this.playerAge = age;
     this.renderAge();
+  }
+
+  setGameTime(seconds: number): void {
+    this.gameTimeSeconds = seconds;
+    this.renderTimer();
   }
 
   setSelectedUnits(units: readonly Unit[]): void {
@@ -308,6 +332,7 @@ export class MapHud {
     this.renderResources();
     this.renderPopulation();
     this.renderAge();
+    this.renderTimer();
     this.renderSelectionSummary();
     this.renderHover();
     this.renderCamera();
@@ -315,6 +340,12 @@ export class MapHud {
     this.renderFullscreen();
     this.renderSpectatorBanner();
     this.renderMatchModal();
+  }
+
+  private renderTimer(): void {
+    if (this.timerValueEl) {
+      this.timerValueEl.textContent = formatMatchTime(this.gameTimeSeconds);
+    }
   }
 
   private renderResources(): void {
@@ -468,9 +499,14 @@ export class MapHud {
   }
 
   private renderSpeed(): void {
+    const isFast = this.gameSpeed > 1;
     if (this.speedCycleButton) {
       this.speedCycleButton.textContent = `${this.gameSpeed}×`;
-      this.speedCycleButton.dataset.fast = String(this.gameSpeed > 1);
+      this.speedCycleButton.dataset.fast = String(isFast);
+    }
+    if (this.timerSpeedEl) {
+      this.timerSpeedEl.textContent = `${this.gameSpeed}×`;
+      this.timerSpeedEl.dataset.fast = String(isFast);
     }
     if (this.speedDownButton) {
       this.speedDownButton.disabled = this.gameSpeed <= SIMULATION_CONFIG.minSpeed;

@@ -34,11 +34,10 @@ body,
   top: 8px;
   left: 8px;
   right: 8px;
-  display: flex;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 8px;
   pointer-events: none;
   z-index: 20;
 }
@@ -58,7 +57,56 @@ body,
 }
 
 .hud-resources {
+  justify-self: start;
   gap: 6px;
+}
+
+.hud-actions {
+  justify-self: end;
+}
+
+.hud-timer {
+  justify-self: center;
+  gap: 8px;
+  padding: 5px 14px;
+  border-color: rgba(244, 208, 63, 0.68);
+  background: rgba(14, 23, 34, 0.94);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.48), 0 0 0 1px rgba(244, 208, 63, 0.16);
+}
+
+.hud-timer-icon {
+  font-size: 14px;
+  line-height: 1;
+  opacity: 0.9;
+}
+
+.hud-timer-value {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.8px;
+  color: #fff6cf;
+  line-height: 1.1;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+}
+
+.hud-timer-speed {
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #c7d4e0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.hud-timer-speed[data-fast='true'] {
+  border-color: rgba(244, 208, 63, 0.78);
+  background: rgba(244, 208, 63, 0.2);
+  color: #f9e79f;
 }
 
 .res-item {
@@ -122,15 +170,16 @@ body,
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 66px;
+  min-width: 72px;
 }
 
 .hud-metric-hover {
-  width: 102px;
+  min-width: 148px;
+  max-width: 220px;
 }
 
 .hud-metric-speed {
-  min-width: 74px;
+  min-width: 78px;
 }
 
 .hud-label {
@@ -1054,8 +1103,17 @@ body,
   position: fixed;
   left: 10px;
   bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
   pointer-events: none;
   z-index: 20;
+}
+
+#hud-bottom .hud-metrics {
+  gap: 8px;
+  padding: 6px 10px;
 }
 
 .hud-hint {
