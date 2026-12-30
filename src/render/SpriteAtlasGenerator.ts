@@ -201,6 +201,85 @@ export function getWildlifePortraitDataUrl(kind: WildlifeKind): string {
   return url;
 }
 
+export function getAge2IconDataUrl(): string {
+  const key = 'ui|age2';
+  const cached = portraitDataUrlCache.get(key);
+  if (cached) return cached;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 52;
+  canvas.height = 52;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  // Warm regal gold-indigo backdrop
+  const grad = ctx.createRadialGradient(26, 22, 4, 26, 26, 30);
+  grad.addColorStop(0, '#463718');
+  grad.addColorStop(1, '#121822');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 52, 52);
+
+  // Subtle sunburst rays
+  ctx.save();
+  ctx.translate(26, 26);
+  ctx.strokeStyle = 'rgba(247, 220, 111, 0.22)';
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 8; i += 1) {
+    const a = (i * Math.PI) / 4;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(a) * 11, Math.sin(a) * 11);
+    ctx.lineTo(Math.cos(a) * 23, Math.sin(a) * 23);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Golden crown silhouette
+  ctx.fillStyle = '#f4c430';
+  ctx.strokeStyle = '#7d5608';
+  ctx.lineWidth = 1.6;
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(10, 35);
+  ctx.lineTo(8, 17);
+  ctx.lineTo(18, 25);
+  ctx.lineTo(26, 12);
+  ctx.lineTo(34, 25);
+  ctx.lineTo(44, 17);
+  ctx.lineTo(42, 35);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Crown rim band
+  ctx.fillStyle = '#d49415';
+  ctx.fillRect(10, 33, 32, 6);
+  ctx.strokeRect(10, 33, 32, 6);
+
+  // Ruby & emerald jewels + Roman numeral II
+  const gems: [number, number, string][] = [
+    [26, 11, '#fff3b0'],
+    [16, 36, '#e74c3c'],
+    [26, 36, '#55efc4'],
+    [36, 36, '#e74c3c'],
+  ];
+  for (const [gx, gy, col] of gems) {
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.arc(gx, gy, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#5a3a05';
+  ctx.font = '800 11px ui-serif, Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('II', 26, 27);
+
+  const url = canvas.toDataURL();
+  portraitDataUrlCache.set(key, url);
+  return url;
+}
+
 export function getWildlifeSpriteKey(kind: WildlifeKind, frame: 0 | 1): string {
   return `spr-wild-${kind}-${frame}`;
 }

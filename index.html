@@ -89,8 +89,36 @@
       <div id="spectator-banner" role="status" data-visible="false"></div>
       <div id="hud-toast" role="status" aria-live="polite" data-visible="false"></div>
 
-      <div id="minimap-panel" class="hud-panel" aria-label="Minimap">
-        <canvas id="minimap-canvas"></canvas>
+      <aside id="command-panel" aria-label="Command panel"></aside>
+      <div id="cmd-tooltip" role="tooltip" data-visible="false"></div>
+
+      <div id="hud-bottom-right">
+        <div class="hud-panel hud-hover-strip">
+          <span id="hud-hover-label" class="hud-label">Đang trỏ</span>
+          <span id="hud-hover-value" class="hud-value">—</span>
+        </div>
+        <div class="hud-panel hud-utility-bar">
+          <div class="hud-utility-group">
+            <span id="hud-zoom-label" class="hud-label">Thu phóng</span>
+            <div class="hud-zoom-group">
+              <button id="zoom-out-btn" class="hud-icon-btn" type="button" aria-label="Zoom out">−</button>
+              <span id="hud-zoom-value" class="hud-value">100%</span>
+              <button id="zoom-in-btn" class="hud-icon-btn" type="button" aria-label="Zoom in">+</button>
+            </div>
+          </div>
+          <div class="hud-divider"></div>
+          <div class="hud-utility-group">
+            <span id="hud-speed-label" class="hud-label">Tốc độ</span>
+            <div class="hud-zoom-group">
+              <button id="speed-down-btn" class="hud-icon-btn" type="button" aria-label="Decrease speed">−</button>
+              <button id="speed-cycle-btn" class="hud-speed-pill" type="button" title="Click to cycle x1..x10">1×</button>
+              <button id="speed-up-btn" class="hud-icon-btn" type="button" aria-label="Increase speed">+</button>
+            </div>
+          </div>
+        </div>
+        <div id="minimap-panel" class="hud-panel" aria-label="Minimap">
+          <canvas id="minimap-canvas"></canvas>
+        </div>
       </div>
 
       <div id="main-menu-overlay" role="dialog" aria-modal="true" data-visible="true"></div>
@@ -105,40 +133,6 @@
           </div>
         </div>
       </div>
-
-      <footer id="hud-bottom">
-        <aside id="command-panel" aria-label="Command panel"></aside>
-        <div class="hud-panel hud-metrics">
-          <div class="hud-metric">
-            <span id="hud-units-label" class="hud-label">Đang chọn</span>
-            <span id="hud-units-value" class="hud-value hud-value-accent">0 quân</span>
-          </div>
-          <div class="hud-divider"></div>
-          <div class="hud-metric hud-metric-hover">
-            <span id="hud-hover-label" class="hud-label">Đang trỏ</span>
-            <span id="hud-hover-value" class="hud-value">—</span>
-          </div>
-          <div class="hud-divider"></div>
-          <div class="hud-metric">
-            <span id="hud-zoom-label" class="hud-label">Thu phóng</span>
-            <div class="hud-zoom-group">
-              <button id="zoom-out-btn" class="hud-icon-btn" type="button" aria-label="Zoom out">−</button>
-              <span id="hud-zoom-value" class="hud-value">100%</span>
-              <button id="zoom-in-btn" class="hud-icon-btn" type="button" aria-label="Zoom in">+</button>
-            </div>
-          </div>
-          <div class="hud-divider"></div>
-          <div class="hud-metric hud-metric-speed">
-            <span id="hud-speed-label" class="hud-label">Tốc độ</span>
-            <div class="hud-zoom-group">
-              <button id="speed-down-btn" class="hud-icon-btn" type="button" aria-label="Decrease speed">−</button>
-              <button id="speed-cycle-btn" class="hud-speed-pill" type="button" title="Click to cycle x1..x10">1×</button>
-              <button id="speed-up-btn" class="hud-icon-btn" type="button" aria-label="Increase speed">+</button>
-            </div>
-          </div>
-        </div>
-        <div id="hud-controls-hint" class="hud-hint"></div>
-      </footer>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

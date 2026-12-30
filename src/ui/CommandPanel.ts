@@ -13,6 +13,7 @@ import {
 import { UNIT_STATS, type ResourceCost, type UnitType } from '../data/units';
 import type { CommandPanelSyncState } from '../render/MapScene';
 import {
+  getAge2IconDataUrl,
   getBuildingPortraitDataUrl,
   getResourcePortraitDataUrl,
   getUnitPortraitDataUrl,
@@ -38,10 +39,10 @@ const RESOURCE_SHORT_VI: Record<ResourceType, string> = {
 };
 
 const RESOURCE_SHORT_EN: Record<ResourceType, string> = {
-  wood: 'W',
-  food: 'F',
-  gold: 'G',
-  stone: 'S',
+  wood: 'Wood',
+  food: 'Food',
+  gold: 'Gold',
+  stone: 'Stone',
 };
 
 function canAfford(resources: Readonly<ResourcePool>, cost: ResourceCost): boolean {
@@ -51,18 +52,6 @@ function canAfford(resources: Readonly<ResourcePool>, cost: ResourceCost): boole
     resources.gold >= cost.gold &&
     resources.stone >= cost.stone
   );
-}
-
-function formatCostText(cost: ResourceCost, locale: Locale): string {
-  const map = locale === 'vi' ? RESOURCE_SHORT_VI : RESOURCE_SHORT_EN;
-  const parts: string[] = [];
-  for (const type of RESOURCE_TYPES) {
-    const val = cost[type];
-    if (val > 0) {
-      parts.push(`${val} ${map[type]}`);
-    }
-  }
-  return parts.join(' • ');
 }
 
 interface PortraitCardOptions {
@@ -88,8 +77,17 @@ interface PortraitCardRefs {
   readonly valueEl: HTMLElement;
 }
 
+interface TooltipSpec {
+  readonly title: string;
+  readonly badge?: string;
+  readonly badgeLocked?: boolean;
+  readonly cost?: ResourceCost;
+  readonly metaLines?: readonly { readonly text: string; readonly warn?: boolean }[];
+}
+
 export class CommandPanel {
   private readonly rootEl: HTMLElement | null;
+  private readonly tooltipEl: HTMLElement | null;
   private readonly callbacks: CommandPanelCallbacks;
   private locale: Locale = DEFAULT_LOCALE;
   private state: CommandPanelSyncState | null = null;
@@ -111,18 +109,193 @@ export class CommandPanel {
 
   constructor(callbacks: CommandPanelCallbacks) {
     this.rootEl = document.getElementById('command-panel');
+    this.tooltipEl = document.getElementById('cmd-tooltip');
     this.callbacks = callbacks;
   }
 
   setLocale(locale: Locale): void {
     this.locale = locale;
     this.lastStructureKey = '';
+    this.hideTooltip();
     this.render();
   }
 
   update(state: CommandPanelSyncState): void {
     this.state = state;
     this.render();
+  }
+
+  private hideTooltip(): void {
+    if (!this.tooltipEl) return;
+    this.tooltipEl.dataset.visible = 'false';
+  }
+
+  private showTooltip(anchor: HTMLElement, spec: TooltipSpec): void {
+    const tip = this.tooltipEl;
+    if (!tip) return;
+
+    tip.replaceChildren();
+
+    const head = document.createElement('div');
+    head.className = 'cmd-tip-head';
+
+    const titleEl = document.createElement('span');
+    titleEl.className = 'cmd-tip-title';
+    titleEl.textContent = spec.title;
+    head.appendChild(titleEl);
+
+    if (spec.badge) {
+      const badge = document.createElement('span');
+      badge.className = spec.badgeLocked ? 'cmd-badge cmd-badge-lock' : 'cmd-badge';
+      badge.textContent = spec.badge;
+      head.appendChild(badge);
+    }
+    tip.appendChild(head);
+
+    if (spec.cost) {
+      const costRow = document.createElement('div');
+      costRow.className = 'cmd-tip-costs';
+      const labels = this.locale === 'vi' ? RESOURCE_SHORT_VI : RESOURCE_SHORT_EN;
+      const pool = this.state?.resources;
+
+      for (const type of RESOURCE_TYPES) {
+        const amount = spec.cost[type];
+        if (amount <= 0) continue;
+        const missing = pool ? pool[type] < amount : false;
+
+        const chip = document.createElement('span');
+        chip.className = missing ? 'cmd-tip-cost-item cmd-tip-missing' : 'cmd-tip-cost-item';
+
+        const dot = document.createElement('span');
+        dot.className = `res-dot res-dot-${type}`;
+        const txt = document.createElement('span');
+        txt.textContent = `${amount} ${labels[type]}`;
+        chip.append(dot, txt);
+        costRow.appendChild(chip);
+      }
+      if (costRow.childElementCount > 0) {
+        tip.appendChild(costRow);
+      }
+    }
+
+    if (spec.metaLines && spec.metaLines.length > 0) {
+      for (const line of spec.metaLines) {
+        const metaEl = document.createElement('div');
+        metaEl.className = line.warn ? 'cmd-tip-meta cmd-tip-warn' : 'cmd-tip-meta';
+        metaEl.textContent = line.text;
+        tip.appendChild(metaEl);
+      }
+    }
+
+    // Measure & position right above the hovered icon button, clamped inside viewport
+    tip.style.left = '0px';
+    tip.style.bottom = '0px';
+    tip.dataset.visible = 'true';
+
+    const anchorRect = anchor.getBoundingClientRect();
+    const tipRect = tip.getBoundingClientRect();
+    const margin = 10;
+    const rawLeft = anchorRect.left + anchorRect.width * 0.5 - tipRect.width * 0.5;
+    const clampedLeft = Math.max(
+      margin,
+      Math.min(window.innerWidth - tipRect.width - margin, rawLeft)
+    );
+    const bottomPx = Math.max(margin, window.innerHeight - anchorRect.top + 8);
+
+    tip.style.left = `${Math.round(clampedLeft)}px`;
+    tip.style.bottom = `${Math.round(bottomPx)}px`;
+  }
+
+  private bindTooltip(btn: HTMLElement, getSpec: () => TooltipSpec): void {
+    btn.addEventListener('pointerenter', () => this.showTooltip(btn, getSpec()));
+    btn.addEventListener('focus', () => this.showTooltip(btn, getSpec()));
+    btn.addEventListener('pointerleave', () => this.hideTooltip());
+    btn.addEventListener('blur', () => this.hideTooltip());
+  }
+
+  private getBuildingTooltipSpec(type: BuildingType, lockedByAge: boolean): TooltipSpec {
+    const stats = BUILDING_STATS[type];
+    const metaLines: { text: string; warn?: boolean }[] = [];
+
+    if (stats.populationBonus > 0) {
+      metaLines.push({
+        text: `+${stats.populationBonus} ${t('populationLabel', this.locale)}`,
+      });
+    }
+    if (type === 'farm') {
+      metaLines.push({
+        text: `${BUILDING_CONFIG.farmFoodAmount} ${t('resource_food', this.locale)}`,
+      });
+    } else if (type === 'tower') {
+      metaLines.push({
+        text: t('panelStatsLine', this.locale, {
+          attack: TOWER_COMBAT_STATS.attack,
+          range: TOWER_COMBAT_STATS.range,
+        }),
+      });
+    } else if (stats.trainableUnits.length > 0) {
+      const unitNames = stats.trainableUnits
+        .map((u) => t(`unit_${u}` as TranslationKey, this.locale))
+        .join(', ');
+      metaLines.push({
+        text: this.locale === 'vi' ? `Sinh: ${unitNames}` : `Trains: ${unitNames}`,
+      });
+    } else if (stats.isDropoff) {
+      metaLines.push({
+        text:
+          this.locale === 'vi'
+            ? 'Điểm trả gỗ, thực, vàng, đá'
+            : 'Resource drop-off point',
+      });
+    }
+
+    if (lockedByAge) {
+      metaLines.push({
+        text:
+          this.locale === 'vi'
+            ? 'Yêu cầu Lên Đời 2 tại Nhà chính'
+            : 'Requires Age 2 at Town Center',
+        warn: true,
+      });
+    }
+
+    return {
+      title: t(`building_${type}` as TranslationKey, this.locale),
+      badge: lockedByAge ? t('panelAge2Locked', this.locale) : stats.hotkey,
+      badgeLocked: lockedByAge,
+      cost: stats.cost,
+      metaLines,
+    };
+  }
+
+  private getUnitTrainTooltipSpec(
+    unitType: UnitType,
+    hotkey: string | undefined,
+    queueFull: boolean
+  ): TooltipSpec {
+    const uStats = UNIT_STATS[unitType];
+    const statsParts = [`HP ${uStats.maxHp}`, `⚔ ${uStats.attack}`, `🛡 ${uStats.armor}`];
+    if (unitType !== 'villager') {
+      statsParts.push(`🎯 ${uStats.range}`);
+    }
+    const metaLines: { text: string; warn?: boolean }[] = [
+      { text: `${statsParts.join(' • ')} • ${uStats.trainTimeSec}s` },
+    ];
+    if (queueFull) {
+      metaLines.push({
+        text:
+          this.locale === 'vi'
+            ? `Hàng đợi đầy (${BUILDING_CONFIG.maxQueueSize}/${BUILDING_CONFIG.maxQueueSize})`
+            : `Queue full (${BUILDING_CONFIG.maxQueueSize}/${BUILDING_CONFIG.maxQueueSize})`,
+        warn: true,
+      });
+    }
+    return {
+      title: t(`unit_${unitType}` as TranslationKey, this.locale),
+      badge: hotkey,
+      cost: uStats.cost,
+      metaLines,
+    };
   }
 
   private computeStructureKey(st: CommandPanelSyncState): string {
@@ -181,12 +354,14 @@ export class CommandPanel {
     if (!st) {
       root.style.display = 'none';
       this.lastStructureKey = '';
+      this.hideTooltip();
       return;
     }
 
     const structureKey = this.computeStructureKey(st);
     if (structureKey !== this.lastStructureKey) {
       this.lastStructureKey = structureKey;
+      this.hideTooltip();
       this.hpEl = null;
       this.hpFillEl = null;
       this.actionProgressFillEl = null;
@@ -401,9 +576,9 @@ export class CommandPanel {
     return { box, body, img, nameEl, barFillEl: fill, valueEl };
   }
 
-  private createActionBox(): HTMLElement {
+  private createActionBox(compact: boolean = false): HTMLElement {
     const box = document.createElement('div');
-    box.className = 'cmd-box cmd-action-box';
+    box.className = compact ? 'cmd-box cmd-action-box cmd-action-box-compact' : 'cmd-box cmd-action-box';
     return box;
   }
 
@@ -671,11 +846,10 @@ export class CommandPanel {
 
   private renderCombatUnitsPanel(root: HTMLElement, st: CommandPanelSyncState): void {
     root.replaceChildren();
-    root.appendChild(this.buildUnitInfoBox(st.selectedUnits, st.playerColorId, 'none'));
 
-    // Right action box only appears when Attack-Move mode is active
+    // AoE 2 order: Left = Action Box (only when Attack-Move active), Right = Info Box
     if (st.attackMoveMode) {
-      const actionBox = this.createActionBox();
+      const actionBox = this.createActionBox(true);
       const bannerRow = document.createElement('div');
       bannerRow.className = 'cmd-attack-banner';
       const txt = document.createElement('span');
@@ -691,6 +865,8 @@ export class CommandPanel {
       actionBox.appendChild(bannerRow);
       root.appendChild(actionBox);
     }
+
+    root.appendChild(this.buildUnitInfoBox(st.selectedUnits, st.playerColorId, 'none'));
   }
 
   private renderEnemyUnitPanel(root: HTMLElement, st: CommandPanelSyncState): void {
@@ -708,10 +884,7 @@ export class CommandPanel {
   private renderVillagerPanels(root: HTMLElement, st: CommandPanelSyncState): void {
     root.replaceChildren();
 
-    // Left box: Villager info (portrait, HP bar, role, ATK, ARM, live cargo)
-    root.appendChild(this.buildUnitInfoBox(st.selectedUnits, st.playerColorId, 'none'));
-
-    // Right box: Build Menu grid
+    // AoE 2 Left box: Compact 4x2 Sprite Icon Build Grid
     const actionBox = this.createActionBox();
 
     const header = document.createElement('div');
@@ -754,7 +927,7 @@ export class CommandPanel {
     }
 
     const grid = document.createElement('div');
-    grid.className = 'cmd-grid';
+    grid.className = 'cmd-icon-grid';
 
     for (const type of BUILD_MENU_ORDER) {
       const stats = BUILDING_STATS[type];
@@ -764,47 +937,34 @@ export class CommandPanel {
 
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'cmd-card';
+      btn.className = 'cmd-icon-btn';
       btn.dataset.building = type;
+      btn.setAttribute('aria-label', t(`building_${type}` as TranslationKey, this.locale));
       if (lockedByAge) btn.dataset.locked = 'true';
       if (!affordable && !lockedByAge) btn.dataset.unaffordable = 'true';
       if (isActive) btn.dataset.active = 'true';
 
-      const topRow = document.createElement('div');
-      topRow.className = 'cmd-card-top';
-
-      const nameSpan = document.createElement('span');
-      nameSpan.className = 'cmd-card-name';
-      nameSpan.textContent = t(`building_${type}` as TranslationKey, this.locale);
-      topRow.appendChild(nameSpan);
+      const img = document.createElement('img');
+      img.className = 'cmd-icon-img';
+      img.alt = t(`building_${type}` as TranslationKey, this.locale);
+      img.src = getBuildingPortraitDataUrl(type, st.playerColorId, true);
+      btn.appendChild(img);
 
       if (lockedByAge) {
-        const badge = document.createElement('span');
-        badge.className = 'cmd-badge cmd-badge-lock';
-        badge.textContent = t('panelAge2Locked', this.locale);
-        topRow.appendChild(badge);
+        const lockTag = document.createElement('span');
+        lockTag.className = 'cmd-icon-key cmd-icon-key-lock';
+        lockTag.textContent = this.locale === 'vi' ? 'Đ2' : 'A2';
+        btn.appendChild(lockTag);
       } else if (stats.hotkey) {
-        const keyBadge = document.createElement('span');
-        keyBadge.className = 'cmd-badge';
-        keyBadge.textContent = stats.hotkey;
-        topRow.appendChild(keyBadge);
+        const keyTag = document.createElement('span');
+        keyTag.className = 'cmd-icon-key';
+        keyTag.textContent = stats.hotkey;
+        btn.appendChild(keyTag);
       }
 
-      const costDiv = document.createElement('div');
-      costDiv.className = 'cmd-card-cost';
-      costDiv.textContent = formatCostText(stats.cost, this.locale);
-
-      btn.appendChild(topRow);
-      btn.appendChild(costDiv);
-
-      if (stats.populationBonus > 0) {
-        const meta = document.createElement('div');
-        meta.className = 'cmd-card-meta';
-        meta.textContent = `+${stats.populationBonus} ${t('populationLabel', this.locale)}`;
-        btn.appendChild(meta);
-      }
-
+      this.bindTooltip(btn, () => this.getBuildingTooltipSpec(type, lockedByAge));
       btn.addEventListener('click', () => {
+        this.hideTooltip();
         this.callbacks.onStartBuild(type);
       });
       grid.appendChild(btn);
@@ -812,6 +972,9 @@ export class CommandPanel {
 
     actionBox.appendChild(grid);
     root.appendChild(actionBox);
+
+    // AoE 2 Right box: Villager Info (portrait, HP bar, role, ATK, ARM, live cargo)
+    root.appendChild(this.buildUnitInfoBox(st.selectedUnits, st.playerColorId, 'none'));
   }
 
   private buildBuildingInfoBox(
@@ -907,19 +1070,22 @@ export class CommandPanel {
     const isAlly = isOtherPlayer && st.selectedBuildingIsAlly;
     root.replaceChildren();
 
-    // Left box: Building Info (portrait, HP bar, status/stats)
-    root.appendChild(
-      this.buildBuildingInfoBox(building, st.selectedBuildingColorId, isOtherPlayer, isAlly)
+    const infoBox = this.buildBuildingInfoBox(
+      building,
+      st.selectedBuildingColorId,
+      isOtherPlayer,
+      isAlly
     );
 
-    // Strictly read-only for enemy & ally buildings -> no right action box
+    // Strictly read-only for enemy & ally buildings -> hide Action Box, show Info Box only
     if (isOtherPlayer) {
+      root.appendChild(infoBox);
       return;
     }
 
-    // Unfinished own foundation -> right box with Cancel Construction button
+    // Unfinished own foundation -> Left Action Box (Cancel), Right Info Box
     if (!building.isComplete) {
-      const actionBox = this.createActionBox();
+      const actionBox = this.createActionBox(true);
       const cancelBtn = document.createElement('button');
       cancelBtn.type = 'button';
       cancelBtn.className = 'cmd-danger-btn';
@@ -929,17 +1095,18 @@ export class CommandPanel {
         this.callbacks.onCancelConstruction(building.id);
       });
       actionBox.appendChild(cancelBtn);
-      root.appendChild(actionBox);
+      root.append(actionBox, infoBox);
       return;
     }
 
-    // Completed non-production building (Farm, House, Storage, Tower) -> hide right action box
+    // Completed non-production building (Farm, House, Storage, Tower) -> hide Action Box
     if (stats.trainableUnits.length === 0) {
+      root.appendChild(infoBox);
       return;
     }
 
-    // Completed production building -> right action box (Age 2 progress OR Train/Age2 + Queue + Rally)
-    const actionBox = this.createActionBox();
+    // Completed production building -> AoE 2 Left Action Box + Right Info Box
+    const actionBox = this.createActionBox(true);
 
     if (building.type === 'town_center' && building.ageResearchActive) {
       const pct = Math.floor(building.ageResearchProgress * 100);
@@ -968,52 +1135,46 @@ export class CommandPanel {
         this.callbacks.onCancelAdvanceAge(building.id);
       });
       actionBox.appendChild(cancelAgeBtn);
-      root.appendChild(actionBox);
+      root.append(actionBox, infoBox);
       return;
     }
 
-    const trainRow = document.createElement('div');
-    trainRow.className = 'cmd-train-row';
+    const iconRow = document.createElement('div');
+    iconRow.className = 'cmd-icon-row';
 
     stats.trainableUnits.forEach((unitType, idx) => {
       const uStats = UNIT_STATS[unitType];
       const affordable = canAfford(st.resources, uStats.cost);
       const queueFull = building.trainQueue.length >= BUILDING_CONFIG.maxQueueSize;
+      const hotkey = idx === 0 ? 'Q' : undefined;
 
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'cmd-card cmd-train-card';
+      btn.className = 'cmd-icon-btn';
       btn.dataset.trainUnit = unitType;
+      btn.setAttribute('aria-label', t(`unit_${unitType}` as TranslationKey, this.locale));
       if (!affordable || queueFull) {
         btn.dataset.unaffordable = 'true';
       }
 
-      const topRow = document.createElement('div');
-      topRow.className = 'cmd-card-top';
+      const img = document.createElement('img');
+      img.className = 'cmd-icon-img';
+      img.alt = t(`unit_${unitType}` as TranslationKey, this.locale);
+      img.src = getUnitPortraitDataUrl(unitType, st.playerColorId, 'none');
+      btn.appendChild(img);
 
-      const nameSpan = document.createElement('span');
-      nameSpan.className = 'cmd-card-name';
-      nameSpan.textContent = t(`unit_${unitType}` as TranslationKey, this.locale);
-      topRow.appendChild(nameSpan);
-
-      if (idx === 0) {
-        const keyBadge = document.createElement('span');
-        keyBadge.className = 'cmd-badge';
-        keyBadge.textContent = 'Q';
-        topRow.appendChild(keyBadge);
+      if (hotkey) {
+        const keyTag = document.createElement('span');
+        keyTag.className = 'cmd-icon-key';
+        keyTag.textContent = hotkey;
+        btn.appendChild(keyTag);
       }
 
-      const costDiv = document.createElement('div');
-      costDiv.className = 'cmd-card-cost';
-      costDiv.textContent = formatCostText(uStats.cost, this.locale);
-
-      btn.appendChild(topRow);
-      btn.appendChild(costDiv);
-
+      this.bindTooltip(btn, () => this.getUnitTrainTooltipSpec(unitType, hotkey, queueFull));
       btn.addEventListener('click', () => {
         this.callbacks.onTrainUnit(building.id, unitType);
       });
-      trainRow.appendChild(btn);
+      iconRow.appendChild(btn);
     });
 
     if (building.type === 'town_center' && st.playerAge === 1 && !st.isAdvancingAge) {
@@ -1022,47 +1183,48 @@ export class CommandPanel {
       const ageBtn = document.createElement('button');
       ageBtn.type = 'button';
       ageBtn.id = 'advance-age-btn';
-      ageBtn.className = 'cmd-card cmd-train-card cmd-age-card';
+      ageBtn.className = 'cmd-icon-btn cmd-icon-btn-age';
+      ageBtn.setAttribute('aria-label', t('panelAdvanceAgeBtn', this.locale));
       if (blockedByQueue) {
         ageBtn.dataset.locked = 'true';
-        ageBtn.title = t('panelAgeQueueBlocked', this.locale);
       } else if (!affordable) {
         ageBtn.dataset.unaffordable = 'true';
       }
 
-      const topRow = document.createElement('div');
-      topRow.className = 'cmd-card-top';
+      const img = document.createElement('img');
+      img.className = 'cmd-icon-img';
+      img.alt = t('panelAdvanceAgeBtn', this.locale);
+      img.src = getAge2IconDataUrl();
+      ageBtn.appendChild(img);
 
-      const nameSpan = document.createElement('span');
-      nameSpan.className = 'cmd-card-name';
-      nameSpan.textContent = t('panelAdvanceAgeBtn', this.locale);
-      topRow.appendChild(nameSpan);
+      const timeTag = document.createElement('span');
+      timeTag.className = blockedByQueue ? 'cmd-icon-key cmd-icon-key-lock' : 'cmd-icon-key';
+      timeTag.textContent = `${AGE_2_CONFIG.researchTimeSec}s`;
+      ageBtn.appendChild(timeTag);
 
-      const badge = document.createElement('span');
-      badge.className = 'cmd-badge';
-      badge.textContent = `${AGE_2_CONFIG.researchTimeSec}s`;
-      topRow.appendChild(badge);
+      this.bindTooltip(ageBtn, () => ({
+        title: t('panelAdvanceAgeBtn', this.locale),
+        badge: `${AGE_2_CONFIG.researchTimeSec}s`,
+        badgeLocked: blockedByQueue,
+        cost: AGE_2_CONFIG.cost,
+        metaLines: [
+          {
+            text: blockedByQueue
+              ? t('panelAgeQueueBlocked', this.locale)
+              : t('panelAdvanceAgeBonus', this.locale),
+            warn: blockedByQueue,
+          },
+        ],
+      }));
 
-      const costDiv = document.createElement('div');
-      costDiv.className = 'cmd-card-cost';
-      costDiv.textContent = formatCostText(AGE_2_CONFIG.cost, this.locale);
-
-      const metaDiv = document.createElement('div');
-      metaDiv.className = 'cmd-card-meta';
-      metaDiv.textContent = blockedByQueue
-        ? t('panelAgeQueueBlocked', this.locale)
-        : t('panelAdvanceAgeBonus', this.locale);
-
-      ageBtn.appendChild(topRow);
-      ageBtn.appendChild(costDiv);
-      ageBtn.appendChild(metaDiv);
       ageBtn.addEventListener('click', () => {
+        this.hideTooltip();
         this.callbacks.onAdvanceAge(building.id);
       });
-      trainRow.appendChild(ageBtn);
+      iconRow.appendChild(ageBtn);
     }
 
-    actionBox.appendChild(trainRow);
+    actionBox.appendChild(iconRow);
 
     if (building.trainQueue.length > 0) {
       const pct = Math.floor(building.trainProgress * 100);
@@ -1116,6 +1278,6 @@ export class CommandPanel {
     rallyHint.textContent = t('panelRallyHint', this.locale);
     actionBox.appendChild(rallyHint);
 
-    root.appendChild(actionBox);
+    root.append(actionBox, infoBox);
   }
 }
