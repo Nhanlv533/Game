@@ -9,6 +9,7 @@ import {
   type PlayerColorId,
 } from '../data/match';
 import {
+  CHEAT_RESOURCE_CONFIG,
   createEmptyResourcePool,
   createResourcePool,
   defaultSourceKindForType,
@@ -32,6 +33,7 @@ import {
   getBuildingPerimeterTiles,
   type Building,
 } from './building';
+import type { CheatResourceTarget } from './cheat';
 import {
   FogOfWarSystem,
   type CombatAlertPing,
@@ -150,6 +152,7 @@ export interface ResourceAccounting {
   readonly spent: ResourcePool;
   readonly farmGenerated: ResourcePool;
   readonly wildlifeGenerated: ResourcePool;
+  readonly cheatGranted: ResourcePool;
   readonly grandTotal: ResourcePool;
 }
 
@@ -204,6 +207,7 @@ export class GameWorld {
   private readonly spentResources: ResourcePool = createEmptyResourcePool();
   private readonly farmGeneratedResources: ResourcePool = createEmptyResourcePool();
   private readonly wildlifeGeneratedResources: ResourcePool = createEmptyResourcePool();
+  private readonly cheatGrantedResources: ResourcePool = createEmptyResourcePool();
 
   private matchOutcome: MatchOutcome = {
     status: 'playing',
@@ -612,8 +616,37 @@ export class GameWorld {
   }
 
   /**
+   * Grants resources to a player via the explicit in-match command bar (human player only)
+   * while recording the grant transparently in resource accounting.
+   */
+  grantCheatResources(
+    playerId: PlayerId,
+    target: CheatResourceTarget,
+    amount: number
+  ): boolean {
+    if (
+      !Number.isSafeInteger(amount) ||
+      amount < CHEAT_RESOURCE_CONFIG.minAmount ||
+      amount > CHEAT_RESOURCE_CONFIG.maxAmount
+    ) {
+      return false;
+    }
+    const pool = this.playerResources[playerId];
+    if (target === 'all') {
+      for (const type of RESOURCE_TYPES) {
+        pool[type] += amount;
+        this.cheatGrantedResources[type] += amount;
+      }
+      return true;
+    }
+    pool[target] += amount;
+    this.cheatGrantedResources[target] += amount;
+    return true;
+  }
+
+  /**
    * Computes exact integer conservation totals across stockpiles, villager cargo,
-   * live resource nodes, discarded cargo, net spent resources, and farm-generated food.
+   * live resource nodes, discarded cargo, net spent resources, and farm/wildlife/cheat sources.
    */
   getResourceAccounting(): ResourceAccounting {
     const inStockpiles = createEmptyResourcePool();
@@ -623,6 +656,7 @@ export class GameWorld {
     const spent = createResourcePool(this.spentResources);
     const farmGenerated = createResourcePool(this.farmGeneratedResources);
     const wildlifeGenerated = createResourcePool(this.wildlifeGeneratedResources);
+    const cheatGranted = createResourcePool(this.cheatGrantedResources);
     const grandTotal = createEmptyResourcePool();
 
     for (const type of RESOURCE_TYPES) {
@@ -651,7 +685,8 @@ export class GameWorld {
         discarded[type] +
         spent[type] -
         farmGenerated[type] -
-        wildlifeGenerated[type];
+        wildlifeGenerated[type] -
+        cheatGranted[type];
     }
 
     return {
@@ -662,6 +697,7 @@ export class GameWorld {
       spent,
       farmGenerated,
       wildlifeGenerated,
+      cheatGranted,
       grandTotal,
     };
   }
@@ -849,6 +885,7 @@ export class GameWorld {
       this.spentResources[type] = 0;
       this.farmGeneratedResources[type] = 0;
       this.wildlifeGeneratedResources[type] = 0;
+      this.cheatGrantedResources[type] = 0;
     }
     this.notifications.length = 0;
     this.projectiles.length = 0;

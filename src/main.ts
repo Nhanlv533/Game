@@ -1,10 +1,11 @@
 import './style.css';
 import Phaser from 'phaser';
 import { SoundEngine } from './audio';
-import { GameWorld, generateMap } from './core';
+import { GameWorld, generateMap, parseResourceCheatCommand } from './core';
 import { TERRAIN_VISUAL_CONFIG } from './data/config';
-import { DEFAULT_LOCALE, nextLocale, type Locale } from './data/i18n';
+import { DEFAULT_LOCALE, nextLocale, t, type Locale, type TranslationKey } from './data/i18n';
 import { createDefaultMatchConfig, type MatchConfig } from './data/match';
+import { CHEAT_RESOURCE_CONFIG } from './data/resources';
 import { MapScene } from './render/MapScene';
 import { CommandPanel, MainMenu, MapHud, Minimap } from './ui';
 
@@ -230,6 +231,7 @@ const hud = new MapHud({
   },
   onOpenMenu: () => {
     soundEngine.play('ui_click');
+    hud.closeCheatBar();
     mapScene.setMenuPaused(true);
     hud.hideMatchModal();
     mainMenu.open(hasStartedMatch && !matchEnded);
@@ -265,10 +267,50 @@ const hud = new MapHud({
     soundEngine.play('ui_click');
   },
   onSurrender: () => {
+    hud.closeCheatBar();
     mapScene.issueSurrender();
   },
   onPlayAgain: () => {
     launchMatch(activeMatchConfig);
+  },
+  onSubmitCheatCommand: (raw) => {
+    const parsed = parseResourceCheatCommand(raw);
+    if (!parsed.ok) {
+      if (parsed.error === 'empty') {
+        return;
+      }
+      soundEngine.play('error');
+      if (parsed.error === 'out_of_range') {
+        hud.showMessage(
+          t('cheatOutOfRange', currentLocale, {
+            min: CHEAT_RESOURCE_CONFIG.minAmount,
+            max: CHEAT_RESOURCE_CONFIG.maxAmount,
+          }),
+          'error'
+        );
+      } else {
+        hud.showMessage(t('cheatInvalidSyntax', currentLocale), 'error');
+      }
+      return;
+    }
+
+    const granted = mapScene.grantCheatResources(parsed.target, parsed.amount);
+    if (!granted) {
+      return;
+    }
+    soundEngine.play('ui_click');
+    if (parsed.target === 'all') {
+      hud.showMessage(t('cheatGrantedAll', currentLocale, { amount: parsed.amount }), 'success');
+    } else {
+      const resourceLabel = t(`resource_${parsed.target}` as TranslationKey, currentLocale);
+      hud.showMessage(
+        t('cheatGrantedOne', currentLocale, {
+          amount: parsed.amount,
+          resource: resourceLabel,
+        }),
+        'success'
+      );
+    }
   },
 });
 
@@ -276,6 +318,20 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'F3') {
     e.preventDefault();
     hud.toggleFpsVisible();
+    return;
+  }
+
+  if (
+    (e.code === 'Enter' || e.code === 'NumpadEnter') &&
+    !e.ctrlKey &&
+    !e.metaKey &&
+    !e.altKey &&
+    !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)
+  ) {
+    if (!mapScene.isMenuPaused() && !matchEnded && !hud.isCheatBarOpen()) {
+      e.preventDefault();
+      hud.openCheatBar();
+    }
   }
 });
 
@@ -336,6 +392,9 @@ const mapScene = new MapScene(
     },
     onMatchOutcomeChange: (outcome, player0WasEliminated) => {
       matchEnded = outcome.status === 'ended';
+      if (matchEnded) {
+        hud.closeCheatBar();
+      }
       hud.setMatchOutcome(outcome, player0WasEliminated);
     },
     onGameTimeChange: (seconds) => {

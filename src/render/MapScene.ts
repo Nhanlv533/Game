@@ -3,6 +3,7 @@ import { AiController } from '../ai';
 import {
   FixedClock,
   type Building,
+  type CheatResourceTarget,
   type GameWorld,
   type GridPos,
   type MatchOutcome,
@@ -900,6 +901,18 @@ export class MapScene extends Phaser.Scene {
       playerId: 0,
       buildingId,
     });
+  }
+
+  grantCheatResources(target: CheatResourceTarget, amount: number): boolean {
+    if (this.menuPaused || this.world.getMatchOutcome().status === 'ended') {
+      return false;
+    }
+    const ok = this.world.grantCheatResources(0, target, amount);
+    if (ok) {
+      this.emitResourcesIfChanged();
+      this.emitCommandPanelIfChanged(true);
+    }
+    return ok;
   }
 
   getGameSpeed(): number {

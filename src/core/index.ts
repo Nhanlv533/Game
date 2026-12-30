@@ -6,6 +6,8 @@ export {
   getBuildingPerimeterTiles,
 } from './building';
 export type { Building, RallyPoint } from './building';
+export { parseResourceCheatCommand } from './cheat';
+export type { CheatCommandParseResult, CheatResourceTarget } from './cheat';
 export { FixedClock } from './clock';
 export {
   FOG_EXPLORED,

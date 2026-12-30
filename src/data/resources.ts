@@ -204,6 +204,13 @@ export const RESOURCE_GEN_CONFIG = {
   secondaryStoneMaxDist: 17,
 } as const;
 
+export const CHEAT_RESOURCE_CONFIG = {
+  /** Minimum resource amount allowed per cheat command. */
+  minAmount: 1,
+  /** Maximum resource amount allowed per cheat command to prevent accidental overflow. */
+  maxAmount: 100_000,
+} as const;
+
 export function createResourcePool(initial: Readonly<ResourcePool> = STARTING_RESOURCES): ResourcePool {
   return {
     wood: initial.wood,

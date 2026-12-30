@@ -174,6 +174,11 @@ const vi = {
   statCarryEmpty: 'Tay không',
   statCarryItem: '{type}: {amount}/{cap}',
   statCarryTotal: 'Đang mang: {amount}',
+  cheatPlaceholder: 'Gõ lệnh: food+500, wood+500, gold+500, stone+500, all+500 (Enter gửi • Esc đóng)',
+  cheatGrantedOne: '+{amount} {resource}',
+  cheatGrantedAll: '+{amount} Gỗ, Thực, Vàng, Đá',
+  cheatInvalidSyntax: 'Lệnh không hợp lệ (vd: food+1000, wood+500, all+500)',
+  cheatOutOfRange: 'Số lượng phải là số nguyên từ {min} đến {max}',
 } as const;
 
 export type TranslationKey = keyof typeof vi;
@@ -349,6 +354,11 @@ const en: Record<TranslationKey, string> = {
   statCarryEmpty: 'Empty-handed',
   statCarryItem: '{type}: {amount}/{cap}',
   statCarryTotal: 'Carrying: {amount}',
+  cheatPlaceholder: 'Command: food+500, wood+500, gold+500, stone+500, all+500 (Enter send • Esc close)',
+  cheatGrantedOne: '+{amount} {resource}',
+  cheatGrantedAll: '+{amount} Wood, Food, Gold, Stone',
+  cheatInvalidSyntax: 'Invalid command (e.g. food+1000, wood+500, all+500)',
+  cheatOutOfRange: 'Amount must be an integer between {min} and {max}',
 };
 
 export const TRANSLATIONS: Record<Locale, Record<TranslationKey, string>> = {

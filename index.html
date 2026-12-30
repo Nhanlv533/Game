@@ -92,6 +92,17 @@
       <aside id="command-panel" aria-label="Command panel"></aside>
       <div id="cmd-tooltip" role="tooltip" data-visible="false"></div>
 
+      <div id="cheat-bar" data-visible="false" aria-label="Resource command input">
+        <span class="cheat-prompt" aria-hidden="true">&gt;</span>
+        <input
+          id="cheat-input"
+          type="text"
+          autocomplete="off"
+          spellcheck="false"
+          placeholder="Gõ lệnh: food+500, wood+500, gold+500, stone+500, all+500"
+        />
+      </div>
+
       <div id="hud-bottom-right">
         <div class="hud-panel hud-hover-strip">
           <span id="hud-hover-label" class="hud-label">Đang trỏ</span>

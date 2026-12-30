@@ -11,7 +11,7 @@
 | 5 | Hoàn thành | Chiến đấu, khắc chế ×1.5, tên vật lý né được, tự động đánh/Attack-Move (A), Tháp canh, soi địch, Thắng/Thua & Đầu hàng |
 | 6 | Hoàn thành | AI không gian lận tự trinh sát đánh sau phút 5, Lên Đời 2 (core & UI), hệ sinh thái (thêm quả, Cá ven bờ, Gà/Vịt, Sư tử) |
 | 7 | Hoàn thành | Sương mù 3 trạng thái (3 chế độ Menu), Minimap hình thoi góc dưới-phải, phím `.` chọn dân rảnh, tạm dừng chặt `P` (người dùng đã chơi thử live đạt) |
-| 8 | Hoàn thành *(chờ đo FPS live trên trình duyệt)* | Sprite isometric gốc (4 khung hoạt ảnh lao động/chiến đấu, 8 nghề Dân lưu bền & Ruộng căn chuẩn), chọn ôm sát hình vẽ, Web Audio `SoundEngine`, giáp thực + HUD AoE 2, tối ưu `FogRenderer`, Menu & deploy GitHub Pages (86/86 test pass) |
+| 8 | Hoàn thành *(chờ đo FPS live trên trình duyệt)* | Sprite isometric gốc (4 khung hoạt ảnh lao động/chiến đấu, 8 nghề Dân lưu bền & Ruộng căn chuẩn), chọn ôm sát hình vẽ, lệnh xin tài nguyên `Enter`, Web Audio `SoundEngine`, giáp thực + HUD AoE 2, tối ưu `FogRenderer`, Menu & deploy GitHub Pages (89/89 test pass) |
 
 ## Nhật ký chi tiết
 
@@ -183,7 +183,9 @@
   - **Chọn đối tượng ôm sát hình vẽ & Hoạt ảnh lao động / chiến đấu kèm hạt hiệu ứng (`src/input/picking.ts`, `src/input/SelectionController.ts`, `src/render/SpriteAtlasGenerator.ts`, `src/render/UnitRenderer.ts`, `src/render/MapScene.ts`, `src/data/config.ts`, `tests/input/picking.test.ts`):**
     - Thay hoàn toàn chọn bán kính rộng (`18px`) và tự chọn theo ô vuông bằng **hitbox ôm sát hình vẽ + ưu tiên vật vẽ phía trước** (`pickTopEntityAtScreen`, kiểm tra đúng hình thoi `2×2` cho Ruộng, `0px` hút thừa cho chuột trái, `+3px` đệm riêng cho chuột phải lên địch/thú di chuyển); tắt hẳn ô sáng vàng cố định khi bấm nền cỏ trống; quét khung xanh theo giao nhau hitbox hình vẽ quân.
     - Mở rộng bộ sprite GPU lên **4 khung (`0/1` đi bộ, `2` giơ vũ khí/dụng cụ, `3` bổ/đâm/thả cung)** cho đủ 8 nghề Dân & 3 binh chủng chiến đấu, tự xoay mặt đúng hướng mục tiêu đang chặt/đào/xây/đánh, kèm pool hạt nhẹ giới hạn `90` hạt (dăm gỗ, tia lửa vàng/đá, bụi xây, vụn đất ruộng, giọt nước câu cá và vệt chém cận chiến cong sắc nét).
-  - **Tự kiểm tra tự động sau chỉnh sửa:** `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (**18 file, 86/86 test pass**, bổ sung 6 test hitbox & quét khung ở `tests/input/picking.test.ts`), `npm run build` (pass).
+  - **Lệnh xin tài nguyên trong trận bằng phím `Enter` (`src/core/cheat.ts`, `src/core/world.ts`, `src/data/resources.ts`, `src/ui/MapHud.ts`, `src/render/MapScene.ts`, `src/main.ts`, `index.html`, `src/style.css`, `tests/core/cheat.test.ts`):**
+    - Nhấn `Enter` trong trận mở thanh gõ lệnh giữa-dưới (`#cheat-bar`, game vẫn chạy, tự khoá phím tắt game & camera lúc đang gõ; `Esc` đóng); hỗ trợ `food+N`, `wood+N`, `gold+N`, `stone+N`, `all+N` (không phân biệt hoa/thường, cho phép khoảng trắng quanh `+`, giới hạn số nguyên `1..100.000`), cập nhật ngay kho tài nguyên & nút xây/sinh quân kèm toast ngắn và hạch toán minh bạch qua `cheatGranted`.
+  - **Tự kiểm tra tự động sau chỉnh sửa:** `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (**19 file, 89/89 test pass**, bổ sung 3 test lệnh xin tài nguyên ở `tests/core/cheat.test.ts`), `npm run build` (pass).
 - **Chưa kiểm tra / Ghi chú minh bạch:**
   - Chưa chạy kiểm thử trình duyệt tự động bằng browser subagent do quota model `flash` đã chạm giới hạn trước đó. Cần mở trực tiếp trên trình duyệt thực tế (`https://nhanlv533.github.io/Game/` và `https://nhanlv533.github.io/Game/?bench=200`) để kiểm chứng trực quan luống Ruộng 2×2, 8 bộ trang phục dân, thẻ thông tin quân mới, âm thanh và FPS ≥ 50 ở cảnh 200 quân.
 - **Việc tiếp theo:** Người dùng chơi thử bản hoàn thiện trên GitHub Pages (cả trận thường và `?bench=200`); nếu cần chỉnh cân bằng, âm lượng hay sửa chi tiết hình ảnh nào thì tinh chỉnh tiếp.

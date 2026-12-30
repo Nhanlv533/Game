@@ -30,6 +30,7 @@ export interface MapHudCallbacks {
   readonly onToggleSound: () => void;
   readonly onSurrender: () => void;
   readonly onPlayAgain: () => void;
+  readonly onSubmitCheatCommand?: (raw: string) => void;
 }
 
 export function formatMatchTime(totalSeconds: number): string {
@@ -143,6 +144,9 @@ export class MapHud {
   private readonly matchReasonEl: HTMLElement | null;
   private readonly playAgainButton: HTMLButtonElement | null;
   private readonly backToMenuButton: HTMLButtonElement | null;
+  private readonly cheatBarEl: HTMLElement | null;
+  private readonly cheatInputEl: HTMLInputElement | null;
+  private cheatBarOpen = false;
 
   constructor(callbacks: MapHudCallbacks) {
     this.woodLabelEl = document.getElementById('res-wood-label');
@@ -195,6 +199,8 @@ export class MapHud {
     this.matchReasonEl = document.getElementById('match-result-reason');
     this.playAgainButton = document.getElementById('play-again-btn') as HTMLButtonElement | null;
     this.backToMenuButton = document.getElementById('back-to-menu-btn') as HTMLButtonElement | null;
+    this.cheatBarEl = document.getElementById('cheat-bar');
+    this.cheatInputEl = document.getElementById('cheat-input') as HTMLInputElement | null;
 
     this.localeButton?.addEventListener('click', callbacks.onToggleLocale);
     this.edgeScrollButton?.addEventListener('click', callbacks.onToggleEdgeScroll);
@@ -214,6 +220,26 @@ export class MapHud {
     this.pauseToggleButton?.addEventListener('click', callbacks.onTogglePause);
     this.playAgainButton?.addEventListener('click', callbacks.onPlayAgain);
     this.backToMenuButton?.addEventListener('click', callbacks.onOpenMenu);
+
+    if (this.cheatInputEl) {
+      this.cheatInputEl.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+          e.preventDefault();
+          const raw = this.cheatInputEl?.value ?? '';
+          this.closeCheatBar();
+          callbacks.onSubmitCheatCommand?.(raw);
+        } else if (e.code === 'Escape') {
+          e.preventDefault();
+          this.closeCheatBar();
+        }
+      });
+      this.cheatInputEl.addEventListener('blur', () => {
+        if (this.cheatBarOpen) {
+          this.closeCheatBar();
+        }
+      });
+    }
 
     this.render();
   }
@@ -324,9 +350,17 @@ export class MapHud {
   }
 
   showNotification(code: NotificationCode): void {
-    if (!this.toastEl) return;
     const key = `notify_${code}` as TranslationKey;
-    this.toastEl.textContent = t(key, this.locale);
+    this.showRawToast(t(key, this.locale), code);
+  }
+
+  showMessage(message: string, variant: 'success' | 'error' = 'success'): void {
+    this.showRawToast(message, variant === 'success' ? 'cheat_ok' : 'cheat_err');
+  }
+
+  private showRawToast(message: string, code: string): void {
+    if (!this.toastEl) return;
+    this.toastEl.textContent = message;
     this.toastEl.dataset.visible = 'true';
     this.toastEl.dataset.code = code;
 
@@ -339,6 +373,29 @@ export class MapHud {
       }
       this.toastTimeoutId = null;
     }, 3400);
+  }
+
+  isCheatBarOpen(): boolean {
+    return this.cheatBarOpen;
+  }
+
+  openCheatBar(): void {
+    if (!this.cheatBarEl || !this.cheatInputEl) return;
+    this.cheatBarOpen = true;
+    this.cheatBarEl.dataset.visible = 'true';
+    this.cheatInputEl.value = '';
+    this.cheatInputEl.placeholder = t('cheatPlaceholder', this.locale);
+    this.cheatInputEl.focus();
+  }
+
+  closeCheatBar(): void {
+    if (!this.cheatBarEl || !this.cheatInputEl) return;
+    this.cheatBarOpen = false;
+    this.cheatBarEl.dataset.visible = 'false';
+    this.cheatInputEl.value = '';
+    if (document.activeElement === this.cheatInputEl) {
+      this.cheatInputEl.blur();
+    }
   }
 
   setSelectionBox(box: SelectionBoxRect | null): void {
@@ -381,6 +438,7 @@ export class MapHud {
     if (this.goldLabelEl) this.goldLabelEl.textContent = t('resource_gold', this.locale);
     if (this.stoneLabelEl) this.stoneLabelEl.textContent = t('resource_stone', this.locale);
     if (this.popLabelEl) this.popLabelEl.textContent = t('populationLabel', this.locale);
+    if (this.cheatInputEl) this.cheatInputEl.placeholder = t('cheatPlaceholder', this.locale);
 
     if (this.unitsLabelEl) this.unitsLabelEl.textContent = t('selectedUnitsLabel', this.locale);
     if (this.hoverLabelEl) this.hoverLabelEl.textContent = t('hoveredTileLabel', this.locale);
