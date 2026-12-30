@@ -19,6 +19,15 @@ import {
   type CameraView,
   type WorldPos,
 } from '../render/iso';
+import {
+  getUnitScreenRect,
+  pickTopEntityAtScreen,
+  pickUnitTight,
+  pickWildlifeTight,
+  pickWorldTargetTight,
+  screenRectsIntersect,
+  type ScreenRect,
+} from './picking';
 
 export interface SelectionBoxRect {
   readonly x: number;
@@ -34,8 +43,8 @@ export interface SelectionControllerCallbacks {
   readonly isInteractionLocked?: () => boolean;
   readonly getUnits: () => readonly Unit[];
   readonly getWildlife: () => readonly Wildlife[];
-  readonly getBuildingAtTile: (tx: number, ty: number) => Building | undefined;
-  readonly getResourceAtTile: (tx: number, ty: number) => ResourceNode | undefined;
+  readonly getBuildings: () => readonly Building[];
+  readonly getResources: () => readonly ResourceNode[];
   readonly onSelectionChange: (selectedIds: readonly number[]) => void;
   readonly onSelectedBuildingChange: (buildingId: number | null) => void;
   readonly onSelectedResourceChange: (resourceId: number | null) => void;
@@ -58,7 +67,9 @@ export interface SelectionControllerCallbacks {
     tile: TilePos | null,
     worldPos: WorldPos,
     enemyUnitId: number | null,
-    wildlifeId: number | null
+    wildlifeId: number | null,
+    targetBuildingId: number | null,
+    targetResourceId: number | null
   ) => void;
   readonly onAttackMoveOrder: (
     unitIds: readonly number[],
@@ -399,36 +410,6 @@ export class SelectionController {
     };
   }
 
-  private pickUnitAtScreen(
-    sx: number,
-    sy: number,
-    view: CameraView,
-    ownerFilter: 'own' | 'enemy'
-  ): Unit | null {
-    const units = this.callbacks.getUnits();
-    let bestUnit: Unit | null = null;
-    let bestScore = Infinity;
-    const pickRadius = SELECTION_CONFIG.pickRadiusPx * Math.max(0.75, Math.min(1.5, view.zoom));
-
-    for (const unit of units) {
-      const isOwn = unit.playerId === this.playerId;
-      if (ownerFilter === 'own' && !isOwn) continue;
-      if (ownerFilter === 'enemy' && isOwn) continue;
-      const anchor = this.getUnitScreenAnchor(unit, view);
-      const world = gridToWorld(unit.x, unit.y, ISO_CONFIG);
-      const feet = worldToScreen(world.wx, world.wy, view);
-      const dist = Math.min(
-        Math.hypot(sx - anchor.sx, sy - anchor.sy),
-        Math.hypot(sx - feet.sx, sy - feet.sy)
-      );
-      if (dist <= pickRadius && dist < bestScore) {
-        bestScore = dist;
-        bestUnit = unit;
-      }
-    }
-    return bestUnit;
-  }
-
   private readonly onCanvasPointerDown = (event: PointerEvent): void => {
     if (this.callbacks.isInteractionLocked?.()) {
       return;
@@ -458,15 +439,39 @@ export class SelectionController {
       const markerWorld = gridToWorld(clampedGrid.x, clampedGrid.y, ISO_CONFIG);
 
       if (this.selectedIds.size > 0) {
-        const enemyUnit = this.pickUnitAtScreen(pt.sx, pt.sy, view, 'enemy');
-        const wildlife = enemyUnit ? null : this.pickWildlifeAtScreen(pt.sx, pt.sy, view);
+        const rightPad = SELECTION_CONFIG.rightClickPickPaddingPx;
+        const enemyUnit = pickUnitTight(
+          pt.sx,
+          pt.sy,
+          view,
+          this.callbacks.getUnits(),
+          this.playerId,
+          'enemy',
+          rightPad
+        );
+        const wildlife = enemyUnit
+          ? null
+          : pickWildlifeTight(pt.sx, pt.sy, view, this.callbacks.getWildlife(), rightPad);
+        const worldTarget =
+          enemyUnit || wildlife
+            ? null
+            : pickWorldTargetTight(
+                pt.sx,
+                pt.sy,
+                view,
+                this.callbacks.getBuildings(),
+                this.callbacks.getResources(),
+                0
+              );
         this.callbacks.onRightClickOrder(
           Array.from(this.selectedIds),
           clampedGrid,
           tile,
           markerWorld,
           enemyUnit?.id ?? null,
-          wildlife?.id ?? null
+          wildlife?.id ?? null,
+          worldTarget?.kind === 'building' ? worldTarget.building.id : null,
+          worldTarget?.kind === 'resource' ? worldTarget.resource.id : null
         );
         return;
       }
@@ -760,116 +765,45 @@ export class SelectionController {
     return screen;
   }
 
-  private pickWildlifeAtScreen(sx: number, sy: number, view: CameraView): Wildlife | null {
-    const animals = this.callbacks.getWildlife();
-    const pickRadius = Math.max(12, SELECTION_CONFIG.pickRadiusPx * 0.85 * Math.min(1.4, Math.max(0.75, view.zoom)));
-    let best: Wildlife | null = null;
-    let bestDist = pickRadius;
-
-    for (const animal of animals) {
-      if (animal.hp <= 0) continue;
-      const world = gridToWorld(animal.x, animal.y, ISO_CONFIG);
-      const centerYOffset = animal.kind === 'lion' ? 6 : 4;
-      const anchor = worldToScreen(world.wx, world.wy - centerYOffset, view);
-      const dist = Math.hypot(anchor.sx - sx, anchor.sy - sy);
-      if (dist <= bestDist) {
-        bestDist = dist;
-        best = animal;
-      }
-    }
-    return best;
-  }
-
-  private pickAnyBuilding(sx: number, sy: number, view: CameraView): Building | null {
-    const directTile = screenToTile(sx, sy, view, this.mapWidth, this.mapHeight, ISO_CONFIG);
-    if (directTile) {
-      const b = this.callbacks.getBuildingAtTile(directTile.tx, directTile.ty);
-      if (b) {
-        return b;
-      }
-    }
-    const roofTile = screenToTile(
-      sx,
-      sy + 18 * view.zoom,
-      view,
-      this.mapWidth,
-      this.mapHeight,
-      ISO_CONFIG
-    );
-    if (roofTile) {
-      const b = this.callbacks.getBuildingAtTile(roofTile.tx, roofTile.ty);
-      if (b && !b.walkable) {
-        return b;
-      }
-    }
-    return null;
-  }
-
-  private pickResourceNode(sx: number, sy: number, view: CameraView): ResourceNode | null {
-    const directTile = screenToTile(sx, sy, view, this.mapWidth, this.mapHeight, ISO_CONFIG);
-    if (directTile) {
-      const node = this.callbacks.getResourceAtTile(directTile.tx, directTile.ty);
-      if (node && node.remaining > 0) {
-        return node;
-      }
-    }
-    const tallTile = screenToTile(
-      sx,
-      sy + 10 * view.zoom,
-      view,
-      this.mapWidth,
-      this.mapHeight,
-      ISO_CONFIG
-    );
-    if (tallTile) {
-      const node = this.callbacks.getResourceAtTile(tallTile.tx, tallTile.ty);
-      if (node && node.remaining > 0) {
-        return node;
-      }
-    }
-    return null;
-  }
-
   private handleSingleClick(sx: number, sy: number, shiftHeld: boolean): void {
     const view = this.callbacks.getCameraView();
     const units = this.callbacks.getUnits();
-    const bestUnit = this.pickUnitAtScreen(sx, sy, view, 'own');
+    const picked = pickTopEntityAtScreen(sx, sy, view, this.playerId, {
+      units,
+      wildlife: this.callbacks.getWildlife(),
+      buildings: this.callbacks.getBuildings(),
+      resources: this.callbacks.getResources(),
+    });
 
-    const tile = screenToTile(sx, sy, view, this.mapWidth, this.mapHeight, ISO_CONFIG);
-    this.callbacks.onSelectTile(tile);
+    // Never leave a lingering yellow tile highlight on empty ground
+    this.callbacks.onSelectTile(null);
 
-    if (!bestUnit) {
+    if (!picked) {
       this.lastClickUnitId = null;
-
       if (!shiftHeld) {
-        const enemyUnit = this.pickUnitAtScreen(sx, sy, view, 'enemy');
-        if (enemyUnit) {
-          this.selectInspectedEnemyUnit(enemyUnit.id);
-          return;
-        }
-
-        const clickedWildlife = this.pickWildlifeAtScreen(sx, sy, view);
-        if (clickedWildlife) {
-          this.selectInspectedWildlife(clickedWildlife.id);
-          return;
-        }
-
-        const clickedBuilding = this.pickAnyBuilding(sx, sy, view);
-        if (clickedBuilding) {
-          this.selectBuilding(clickedBuilding.id);
-          return;
-        }
-
-        const clickedResource = this.pickResourceNode(sx, sy, view);
-        if (clickedResource) {
-          this.selectResource(clickedResource.id);
-          return;
-        }
-
         this.clearSelection();
       }
       return;
     }
+
+    if (picked.kind !== 'own_unit') {
+      this.lastClickUnitId = null;
+      if (shiftHeld) {
+        return;
+      }
+      if (picked.kind === 'enemy_unit') {
+        this.selectInspectedEnemyUnit(picked.unit.id);
+      } else if (picked.kind === 'wildlife') {
+        this.selectInspectedWildlife(picked.animal.id);
+      } else if (picked.kind === 'building') {
+        this.selectBuilding(picked.building.id);
+      } else {
+        this.selectResource(picked.resource.id);
+      }
+      return;
+    }
+
+    const bestUnit = picked.unit;
 
     // Selecting own unit(s) clears building, resource, inspected enemy & wildlife selection
     if (this.selectedBuildingId !== null) {
@@ -938,21 +872,16 @@ export class SelectionController {
       this.selectedIds.clear();
     }
 
-    const right = box.x + box.width;
-    const bottom = box.y + box.height;
+    const boxRect: ScreenRect = {
+      left: box.x,
+      right: box.x + box.width,
+      top: box.y,
+      bottom: box.y + box.height,
+    };
 
     for (const unit of units) {
-      if (unit.playerId !== this.playerId) continue;
-      const world = gridToWorld(unit.x, unit.y, ISO_CONFIG);
-      const feet = worldToScreen(world.wx, world.wy, view);
-      const anchor = this.getUnitScreenAnchor(unit, view);
-
-      const feetInside =
-        feet.sx >= box.x && feet.sx <= right && feet.sy >= box.y && feet.sy <= bottom;
-      const bodyInside =
-        anchor.sx >= box.x && anchor.sx <= right && anchor.sy >= box.y && anchor.sy <= bottom;
-
-      if (feetInside || bodyInside) {
+      if (unit.playerId !== this.playerId || unit.hp <= 0) continue;
+      if (screenRectsIntersect(boxRect, getUnitScreenRect(unit, view))) {
         this.selectedIds.add(unit.id);
       }
     }

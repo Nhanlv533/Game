@@ -40,10 +40,12 @@ export interface SpriteAnchorMeta {
   readonly originY: number;
 }
 
+export type UnitAnimFrame = 0 | 1 | 2 | 3;
+
 export function getUnitSpriteKey(
   type: UnitType,
   colorId: PlayerColorId,
-  frame: 0 | 1,
+  frame: UnitAnimFrame,
   villagerRole: VillagerRole = 'none'
 ): string {
   if (type === 'villager') {
@@ -308,8 +310,8 @@ export function getBuildingSpriteOrigin(width: number): SpriteAnchorMeta {
 
 export function getUnitSpriteOrigin(type: UnitType): SpriteAnchorMeta {
   return type === 'cavalry'
-    ? { originX: 0.5, originY: 50 / 60 }
-    : { originX: 0.5, originY: 47 / 56 };
+    ? { originX: 0.5, originY: 52 / 62 }
+    : { originX: 0.5, originY: 49 / 58 };
 }
 
 export function getWildlifeSpriteOrigin(): SpriteAnchorMeta {
@@ -468,23 +470,23 @@ export function ensureStage8SpriteTextures(scene: Phaser.Scene): void {
     return;
   }
 
-  // 1. Units (8 villager roles + 3 military types x 6 faction colors x 2 walk frames)
+  // 1. Units (8 villager roles + 3 military types x 6 faction colors x 4 frames: 0/1 walk, 2 wind-up, 3 strike)
   for (const colorId of PLAYER_COLOR_ORDER) {
     const palette = PLAYER_COLORS[colorId];
     for (const unitType of UNIT_TYPES) {
       const roles: readonly VillagerRole[] = unitType === 'villager' ? VILLAGER_ROLES : ['none'];
       for (const role of roles) {
-        for (const frame of [0, 1] as const) {
+        for (const frame of [0, 1, 2, 3] as const) {
           const key = getUnitSpriteKey(unitType, colorId, frame, role);
           if (scene.textures.exists(key)) continue;
           const isCav = unitType === 'cavalry';
-          const w = isCav ? 64 : 52;
-          const h = isCav ? 60 : 56;
+          const w = isCav ? 68 : 56;
+          const h = isCav ? 62 : 58;
           const tex = scene.textures.createCanvas(key, w, h);
           if (!tex) continue;
           const ctx = tex.getContext();
           ctx.clearRect(0, 0, w, h);
-          drawUnitSprite(ctx, unitType, palette, frame, w * 0.5, isCav ? 50 : 47, role);
+          drawUnitSprite(ctx, unitType, palette, frame, w * 0.5, isCav ? 52 : 49, role);
           tex.refresh();
         }
       }
@@ -579,7 +581,7 @@ function drawUnitSprite(
   ctx: CanvasRenderingContext2D,
   type: UnitType,
   palette: (typeof PLAYER_COLORS)[PlayerColorId],
-  frame: 0 | 1,
+  frame: UnitAnimFrame,
   cx: number,
   footY: number,
   villagerRole: VillagerRole = 'none'
@@ -587,8 +589,10 @@ function drawUnitSprite(
   const fill = hexToCss(palette.fill);
   const dark = hexToCss(palette.dark);
   const trim = hexToCss(palette.trim);
-  const stride = frame === 0 ? -2.2 : 2.2;
-  const bob = frame === 0 ? 0 : -1.4;
+  const isWindup = frame === 2;
+  const isStrike = frame === 3;
+  const stride = frame === 0 ? -2.2 : frame === 1 ? 2.2 : isWindup ? -1.4 : 2.6;
+  const bob = frame === 0 ? 0 : frame === 1 ? -1.4 : isWindup ? -1.8 : 0.9;
 
   // Soft ground shadow
   ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
@@ -687,28 +691,43 @@ function drawUnitSprite(
     ctx.lineWidth = 1;
     ctx.stroke();
 
-    // Long lance + faction pennant
+    // Long lance + faction pennant (animated wind-up & horizontal charge thrust)
+    const lanceStartX = isWindup ? cx - 9 : isStrike ? cx - 2 : cx - 4;
+    const lanceStartY = isWindup ? ry + 1 : isStrike ? ry + 2 : ry + 2;
+    const lanceTipX = isWindup ? cx + 17 : isStrike ? cx + 28 : cx + 22;
+    const lanceTipY = isWindup ? ry - 22 : isStrike ? ry - 3 : ry - 18;
+
     ctx.strokeStyle = '#6d4c41';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2.1;
     ctx.beginPath();
-    ctx.moveTo(cx - 4, ry + 2);
-    ctx.lineTo(cx + 22, ry - 18);
+    ctx.moveTo(lanceStartX, lanceStartY);
+    ctx.lineTo(lanceTipX, lanceTipY);
     ctx.stroke();
-    ctx.fillStyle = '#eceff1';
+
+    // Spearhead
+    const angle = Math.atan2(lanceTipY - lanceStartY, lanceTipX - lanceStartX);
+    ctx.save();
+    ctx.translate(lanceTipX, lanceTipY);
+    ctx.rotate(angle);
+    ctx.fillStyle = '#f5f7f8';
+    ctx.strokeStyle = '#455a64';
+    ctx.lineWidth = 0.8;
     ctx.beginPath();
-    ctx.moveTo(cx + 22, ry - 18);
-    ctx.lineTo(cx + 27, ry - 22);
-    ctx.lineTo(cx + 24, ry - 15);
+    ctx.moveTo(6.5, 0);
+    ctx.lineTo(-1, -2.8);
+    ctx.lineTo(-1, 2.8);
     ctx.closePath();
     ctx.fill();
-    // Pennant
+    ctx.stroke();
+    // Pennant fluttering behind tip
     ctx.fillStyle = fill;
     ctx.beginPath();
-    ctx.moveTo(cx + 15, ry - 13);
-    ctx.lineTo(cx + 21, ry - 11);
-    ctx.lineTo(cx + 13, ry - 8);
+    ctx.moveTo(-2, 0.5);
+    ctx.lineTo(-10, 4.5);
+    ctx.lineTo(-8, 0.5);
     ctx.closePath();
     ctx.fill();
+    ctx.restore();
     return;
   }
 
@@ -824,132 +843,170 @@ function drawUnitSprite(
       ctx.fill();
     }
 
-    // Tool in right hand by role
+    // Tool in right hand by role (animated for wind-up frame 2 & strike/work frame 3)
     if (villagerRole === 'none' || villagerRole === 'forager') {
-      // Empty right arm (tay không)
+      // Empty right arm (reaches forward when foraging/attacking)
       ctx.strokeStyle = '#d9a982';
       ctx.lineWidth = 2.1;
       ctx.beginPath();
       ctx.moveTo(cx + 5.5, ty + 3);
-      ctx.lineTo(cx + 7.5, ty + 8.5);
+      if (isWindup) {
+        ctx.lineTo(cx + 12.5, ty - 1.5);
+      } else if (isStrike) {
+        ctx.lineTo(cx + 14.5, ty + 4.5);
+      } else {
+        ctx.lineTo(cx + 7.5, ty + 8.5);
+      }
       ctx.stroke();
       return;
     }
 
     if (villagerRole === 'farmer') {
-      // Hoe (cuốc): wooden shaft + angled flat iron blade pointing down
+      // Hoe (cuốc): raised on wind-up, chopped into soil on strike
+      ctx.save();
+      const pivotX = cx + 5;
+      const pivotY = ty + 6;
+      ctx.translate(pivotX, pivotY);
+      ctx.rotate(isWindup ? -0.78 : isStrike ? 1.05 : 0);
       ctx.strokeStyle = '#795548';
       ctx.lineWidth = 1.9;
       ctx.beginPath();
-      ctx.moveTo(cx + 5, ty + 8);
-      ctx.lineTo(cx + 13, ty - 6);
+      ctx.moveTo(0, 2);
+      ctx.lineTo(8, -12);
       ctx.stroke();
       ctx.fillStyle = '#90a4ae';
       ctx.strokeStyle = '#37474f';
       ctx.lineWidth = 0.9;
       ctx.beginPath();
-      ctx.moveTo(cx + 12, ty - 6.5);
-      ctx.lineTo(cx + 17.5, ty - 3.5);
-      ctx.lineTo(cx + 15.8, ty + 0.5);
-      ctx.lineTo(cx + 11.2, ty - 3);
+      ctx.moveTo(7, -12.5);
+      ctx.lineTo(12.5, -9.5);
+      ctx.lineTo(10.8, -5.5);
+      ctx.lineTo(6.2, -9);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+      ctx.restore();
       return;
     }
 
     if (villagerRole === 'lumberjack') {
-      // Woodcutter axe (rìu): wooden handle + curved silver axe blade
+      // Woodcutter axe (rìu): hoisted overhead on wind-up, chopped forward-down on strike
+      ctx.save();
+      ctx.translate(cx + 5, ty + 6);
+      ctx.rotate(isWindup ? -1.05 : isStrike ? 0.95 : 0);
       ctx.strokeStyle = '#795548';
       ctx.lineWidth = 1.9;
       ctx.beginPath();
-      ctx.moveTo(cx + 5, ty + 8);
-      ctx.lineTo(cx + 12.5, ty - 6);
+      ctx.moveTo(0, 2);
+      ctx.lineTo(7.5, -12);
       ctx.stroke();
       ctx.fillStyle = '#cfd8dc';
       ctx.strokeStyle = '#37474f';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(cx + 11, ty - 5);
-      ctx.quadraticCurveTo(cx + 18, ty - 8, cx + 17, ty - 1);
-      ctx.lineTo(cx + 11, ty - 2);
+      ctx.moveTo(6, -11);
+      ctx.quadraticCurveTo(13, -14, 12, -7);
+      ctx.lineTo(6, -8);
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+      ctx.restore();
       return;
     }
 
     if (villagerRole === 'miner') {
-      // Pickaxe (cuốc chim): handle + curved double-pointed steel pick head
+      // Pickaxe (cuốc chim): raised overhead on wind-up, slammed down on strike
+      ctx.save();
+      ctx.translate(cx + 5, ty + 6);
+      ctx.rotate(isWindup ? -1.0 : isStrike ? 1.05 : 0);
       ctx.strokeStyle = '#6d4c41';
       ctx.lineWidth = 1.9;
       ctx.beginPath();
-      ctx.moveTo(cx + 5, ty + 8);
-      ctx.lineTo(cx + 12, ty - 6);
+      ctx.moveTo(0, 2);
+      ctx.lineTo(7, -12);
       ctx.stroke();
       ctx.strokeStyle = '#b0bec5';
       ctx.lineWidth = 2.3;
       ctx.beginPath();
-      ctx.moveTo(cx + 7.2, ty - 6.5);
-      ctx.quadraticCurveTo(cx + 12.5, ty - 9, cx + 17.5, ty - 2.5);
+      ctx.moveTo(2.2, -12.5);
+      ctx.quadraticCurveTo(7.5, -15, 12.5, -8.5);
       ctx.stroke();
+      ctx.restore();
       return;
     }
 
     if (villagerRole === 'builder') {
-      // Wooden/iron mallet hammer (búa gỗ)
+      // Wooden/iron mallet hammer (búa gỗ): lifted high then pounded down
+      ctx.save();
+      ctx.translate(cx + 5, ty + 5.5);
+      ctx.rotate(isWindup ? -0.95 : isStrike ? 0.92 : 0);
       ctx.strokeStyle = '#795548';
       ctx.lineWidth = 1.9;
       ctx.beginPath();
-      ctx.moveTo(cx + 5, ty + 7);
-      ctx.lineTo(cx + 12, ty - 4);
+      ctx.moveTo(0, 1.5);
+      ctx.lineTo(7, -9.5);
       ctx.stroke();
       ctx.fillStyle = '#8d6e63';
       ctx.strokeStyle = '#3e2723';
       ctx.lineWidth = 1;
       ctx.save();
-      ctx.translate(cx + 12.5, ty - 4.5);
+      ctx.translate(7.5, -10);
       ctx.rotate(0.55);
       ctx.fillRect(-4.5, -2.6, 9, 5.2);
       ctx.strokeRect(-4.5, -2.6, 9, 5.2);
+      ctx.restore();
       ctx.restore();
       return;
     }
 
     if (villagerRole === 'fisher') {
-      // Long curved bamboo fishing rod + dangling fishing line (cần câu)
+      // Curved bamboo fishing rod + bobbing line (cần câu)
+      const tipY = isWindup ? ty - 14.5 : isStrike ? ty - 7.5 : ty - 11;
+      const tipX = isStrike ? cx + 22.5 : cx + 21;
       ctx.strokeStyle = '#a1884f';
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(cx + 5, ty + 7);
-      ctx.quadraticCurveTo(cx + 13, ty - 4, cx + 21, ty - 11);
+      ctx.quadraticCurveTo(cx + 13, tipY + 4, tipX, tipY);
       ctx.stroke();
       ctx.strokeStyle = 'rgba(220, 240, 255, 0.85)';
       ctx.lineWidth = 0.9;
       ctx.beginPath();
-      ctx.moveTo(cx + 21, ty - 11);
-      ctx.lineTo(cx + 21, ty + 6);
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(tipX, ty + (isStrike ? 8 : 5));
       ctx.stroke();
       return;
     }
 
-    // Hunter: slender hunting spear (giáo săn)
+    // Hunter: slender hunting spear (giáo săn) — pulled back on wind-up, thrust forward on strike
+    ctx.save();
+    if (isWindup) {
+      ctx.translate(cx - 2, ty + 3);
+      ctx.rotate(-0.42);
+    } else if (isStrike) {
+      ctx.translate(cx + 6, ty + 4);
+      ctx.rotate(0.08);
+    } else {
+      ctx.translate(cx + 5, ty + 9);
+      ctx.rotate(-1.05);
+    }
     ctx.strokeStyle = '#6d4c41';
     ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.moveTo(cx + 5, footY - 2);
-    ctx.lineTo(cx + 13, ty - 13);
+    ctx.moveTo(-4, 0);
+    ctx.lineTo(14, 0);
     ctx.stroke();
     ctx.fillStyle = '#d7dfe3';
     ctx.strokeStyle = '#455a64';
     ctx.lineWidth = 0.9;
     ctx.beginPath();
-    ctx.moveTo(cx + 15, ty - 17);
-    ctx.lineTo(cx + 15.5, ty - 10.5);
-    ctx.lineTo(cx + 10.5, ty - 12);
+    ctx.moveTo(19, 0);
+    ctx.lineTo(13, -2.8);
+    ctx.lineTo(13, 2.8);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
+    ctx.restore();
     return;
   }
 
@@ -986,36 +1043,73 @@ function drawUnitSprite(
     ctx.fillStyle = trim;
     ctx.fillRect(cx - 1.2, ty - 13, 2.4, 4);
 
-    // Round shield on left side
+    // Round shield on left side (raised slightly during strike)
+    const shieldY = ty + (isStrike ? 4.5 : 6);
     ctx.fillStyle = fill;
     ctx.strokeStyle = '#cfd8dc';
     ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.ellipse(cx - 6.5, ty + 6, 4.6, 6.2, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx - 6.5, shieldY, 4.6, 6.2, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
     ctx.fillStyle = trim;
     ctx.beginPath();
-    ctx.arc(cx - 6.5, ty + 6, 1.8, 0, Math.PI * 2);
+    ctx.arc(cx - 6.5, shieldY, 1.8, 0, Math.PI * 2);
     ctx.fill();
 
-    // Gleaming spear / halberd on right side
-    ctx.strokeStyle = '#5d4037';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(cx + 7, footY - 2);
-    ctx.lineTo(cx + 9, ty - 14);
-    ctx.stroke();
-    ctx.fillStyle = '#eceff1';
-    ctx.strokeStyle = '#455a64';
-    ctx.lineWidth = 0.9;
-    ctx.beginPath();
-    ctx.moveTo(cx + 9, ty - 20);
-    ctx.lineTo(cx + 12, ty - 12);
-    ctx.lineTo(cx + 6.5, ty - 12);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    // Gleaming spear / halberd on right side (raised wind-up -> horizontal lunge thrust)
+    if (isStrike) {
+      ctx.strokeStyle = '#5d4037';
+      ctx.lineWidth = 2.1;
+      ctx.beginPath();
+      ctx.moveTo(cx - 1, ty + 4.5);
+      ctx.lineTo(cx + 18, ty + 2);
+      ctx.stroke();
+      ctx.fillStyle = '#f5f7f8';
+      ctx.strokeStyle = '#455a64';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(cx + 25, ty + 1.2);
+      ctx.lineTo(cx + 16.5, ty - 1.5);
+      ctx.lineTo(cx + 16.5, ty + 4.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (isWindup) {
+      ctx.strokeStyle = '#5d4037';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx + 2, footY - 4);
+      ctx.lineTo(cx + 12, ty - 15);
+      ctx.stroke();
+      ctx.fillStyle = '#eceff1';
+      ctx.strokeStyle = '#455a64';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(cx + 14.5, ty - 21);
+      ctx.lineTo(cx + 14.5, ty - 12.5);
+      ctx.lineTo(cx + 9.2, ty - 14.2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else {
+      ctx.strokeStyle = '#5d4037';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx + 7, footY - 2);
+      ctx.lineTo(cx + 9, ty - 14);
+      ctx.stroke();
+      ctx.fillStyle = '#eceff1';
+      ctx.strokeStyle = '#455a64';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(cx + 9, ty - 20);
+      ctx.lineTo(cx + 12, ty - 12);
+      ctx.lineTo(cx + 6.5, ty - 12);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
     return;
   }
 
@@ -1057,25 +1151,45 @@ function drawUnitSprite(
   ctx.closePath();
   ctx.fill();
 
-  // Curved wooden bow + taut string + nocked arrow
+  // Curved wooden bow + animated full-draw (frame 2) & release (frame 3)
+  const bowX = cx + (isStrike ? 8 : 6);
   ctx.strokeStyle = '#a66b38';
   ctx.lineWidth = 2.1;
   ctx.beginPath();
-  ctx.arc(cx + 6, ty + 3, 9, -Math.PI * 0.45, Math.PI * 0.45);
+  ctx.arc(bowX, ty + 3, isWindup ? 8.4 : 9, -Math.PI * 0.45, Math.PI * 0.45);
   ctx.stroke();
-  ctx.strokeStyle = 'rgba(240, 240, 230, 0.85)';
+
+  ctx.strokeStyle = 'rgba(240, 240, 230, 0.88)';
   ctx.lineWidth = 0.9;
   ctx.beginPath();
-  ctx.moveTo(cx + 7.4, ty - 5.8);
-  ctx.lineTo(cx + 7.4, ty + 11.8);
+  if (isWindup) {
+    // String pulled back in a taut V
+    ctx.moveTo(bowX + 1.2, ty - 5.3);
+    ctx.lineTo(cx + 1.5, ty + 3);
+    ctx.lineTo(bowX + 1.2, ty + 11.3);
+  } else {
+    ctx.moveTo(bowX + 1.4, ty - 5.8);
+    ctx.lineTo(bowX + 1.4, ty + 11.8);
+  }
   ctx.stroke();
-  // Arrow ready
-  ctx.strokeStyle = '#e0e0e0';
-  ctx.lineWidth = 1.3;
-  ctx.beginPath();
-  ctx.moveTo(cx + 4, ty + 3);
-  ctx.lineTo(cx + 17, ty + 3);
-  ctx.stroke();
+
+  if (!isStrike) {
+    // Nocked arrow (drawn further back on frame 2, gone on frame 3 release)
+    ctx.strokeStyle = '#e8ecef';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(isWindup ? cx + 1.5 : cx + 4, ty + 3);
+    ctx.lineTo(isWindup ? cx + 16 : cx + 17, ty + 3);
+    ctx.stroke();
+  } else {
+    // Crisp bow-release glint
+    ctx.strokeStyle = 'rgba(255, 243, 176, 0.8)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(bowX + 4, ty + 3);
+    ctx.lineTo(bowX + 12, ty + 3);
+    ctx.stroke();
+  }
 }
 
 function drawWildlifeSprite(

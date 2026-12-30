@@ -400,14 +400,12 @@ export class MapScene extends Phaser.Scene {
         getUnits: () => this.world.getUnits().filter((u) => this.world.isUnitVisibleTo(0, u)),
         getWildlife: () =>
           this.world.getWildlife().filter((w) => this.world.isWildlifeVisibleTo(0, w)),
-        getBuildingAtTile: (tx, ty) => {
-          const b = this.world.getBuildingAtTile(tx, ty);
-          return b && this.world.isBuildingVisibleTo(0, b) ? b : undefined;
-        },
-        getResourceAtTile: (tx, ty) => {
-          if (!this.world.isTileExploredBy(0, tx, ty)) return undefined;
-          return this.world.getResourceAtTile(tx, ty);
-        },
+        getBuildings: () =>
+          this.world.getBuildings().filter((b) => this.world.isBuildingVisibleTo(0, b)),
+        getResources: () =>
+          this.world
+            .getResources()
+            .filter((r) => r.remaining > 0 && this.world.isTileExploredBy(0, r.tx, r.ty)),
         onSelectionChange: (selectedIds) => {
           const selectedUnits = selectedIds
             .map((id) => this.world.getUnit(id))
@@ -468,15 +466,35 @@ export class MapScene extends Phaser.Scene {
         onSelectionBoxChange: (box) => {
           this.callbacks.onSelectionBoxChange?.(box);
         },
-        onSelectTile: (tile) => {
-          this.selectedTile = tile;
-          this.overlayDirty = true;
+        onSelectTile: () => {
+          if (this.selectedTile !== null) {
+            this.selectedTile = null;
+            this.overlayDirty = true;
+          }
         },
         onFocusWorldPos: (wx, wy) => {
           this.cameraController.centerOnWorld(wx, wy);
         },
-        onRightClickOrder: (unitIds, target, tile, worldPos, enemyUnitId, wildlifeId) => {
-          this.handleRightClickOrder(unitIds, target, tile, worldPos, enemyUnitId, wildlifeId);
+        onRightClickOrder: (
+          unitIds,
+          target,
+          tile,
+          worldPos,
+          enemyUnitId,
+          wildlifeId,
+          targetBuildingId,
+          targetResourceId
+        ) => {
+          this.handleRightClickOrder(
+            unitIds,
+            target,
+            tile,
+            worldPos,
+            enemyUnitId,
+            wildlifeId,
+            targetBuildingId,
+            targetResourceId
+          );
         },
         onAttackMoveOrder: (unitIds, target, worldPos) => {
           this.world.enqueueCommand({
@@ -706,7 +724,11 @@ export class MapScene extends Phaser.Scene {
       this.selectionController.getInspectedWildlifeId(),
       getPlayerColor,
       isAlly,
-      view
+      view,
+      {
+        buildings: visibleBuildings,
+        resources: exploredResources,
+      }
     );
 
     this.fogRenderer.render(
@@ -1026,10 +1048,12 @@ export class MapScene extends Phaser.Scene {
   private handleRightClickOrder(
     unitIds: readonly number[],
     target: { readonly x: number; readonly y: number },
-    tile: TilePos | null,
+    _tile: TilePos | null,
     worldPos: { readonly wx: number; readonly wy: number },
     enemyUnitId: number | null,
-    wildlifeId: number | null
+    wildlifeId: number | null,
+    targetBuildingId: number | null,
+    targetResourceId: number | null
   ): void {
     const selectedUnits = unitIds
       .map((id) => this.world.getUnit(id))
@@ -1084,34 +1108,61 @@ export class MapScene extends Phaser.Scene {
     const villagerIds = selectedUnits.filter((u) => u.type === 'villager').map((u) => u.id);
     const nonVillagerIds = selectedUnits.filter((u) => u.type !== 'villager').map((u) => u.id);
 
-    if (tile) {
-      // 1. Right-click on a visible enemy building -> attack building (never leak hidden buildings!)
-      const clickedBuilding = this.world.getBuildingAtTile(tile.tx, tile.ty);
-      if (
-        clickedBuilding &&
-        this.world.areEnemies(0, clickedBuilding.playerId) &&
-        this.world.isBuildingVisibleTo(0, clickedBuilding)
-      ) {
-        this.world.enqueueCommand({
-          type: 'attack',
-          playerId: 0,
-          unitIds: validSelectedIds,
-          targetBuildingId: clickedBuilding.id,
-        });
-        this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy, ATTACK_MARKER_COLOR);
-        return;
-      }
+    // 1. Right-click on a sprite-picked visible enemy building -> attack building
+    const clickedBuilding =
+      targetBuildingId !== null ? this.world.getBuilding(targetBuildingId) : undefined;
+    if (
+      clickedBuilding &&
+      this.world.areEnemies(0, clickedBuilding.playerId) &&
+      this.world.isBuildingVisibleTo(0, clickedBuilding)
+    ) {
+      this.world.enqueueCommand({
+        type: 'attack',
+        playerId: 0,
+        unitIds: validSelectedIds,
+        targetBuildingId: clickedBuilding.id,
+      });
+      this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy, ATTACK_MARKER_COLOR);
+      return;
+    }
 
-      // 2. Right-click on an explored live resource node -> gather for villagers
-      const resource = this.world.isTileExploredBy(0, tile.tx, tile.ty)
-        ? this.world.getResourceAtTile(tile.tx, tile.ty)
-        : undefined;
-      if (resource && resource.remaining > 0 && villagerIds.length > 0) {
+    // 2. Right-click on a sprite-picked explored live resource node -> gather for villagers
+    const resource =
+      targetResourceId !== null ? this.world.getResource(targetResourceId) : undefined;
+    if (
+      resource &&
+      resource.remaining > 0 &&
+      this.world.isTileExploredBy(0, resource.tx, resource.ty) &&
+      villagerIds.length > 0
+    ) {
+      this.world.enqueueCommand({
+        type: 'gather',
+        playerId: 0,
+        unitIds: villagerIds,
+        resourceId: resource.id,
+      });
+      if (nonVillagerIds.length > 0) {
         this.world.enqueueCommand({
-          type: 'gather',
+          type: 'move',
+          playerId: 0,
+          unitIds: nonVillagerIds,
+          target,
+        });
+      }
+      const nodeWorld = tileCenterToWorld(resource.tx, resource.ty, ISO_CONFIG);
+      this.unitRenderer.addMoveMarker(nodeWorld.wx, nodeWorld.wy);
+      return;
+    }
+
+    // 3. Right-click on a sprite-picked owned building -> assist build, repair, farm, or drop off cargo
+    if (clickedBuilding && clickedBuilding.playerId === 0 && villagerIds.length > 0) {
+      const building = clickedBuilding;
+      if (!building.isComplete) {
+        this.world.enqueueCommand({
+          type: 'assistBuild',
           playerId: 0,
           unitIds: villagerIds,
-          resourceId: resource.id,
+          buildingId: building.id,
         });
         if (nonVillagerIds.length > 0) {
           this.world.enqueueCommand({
@@ -1121,97 +1172,73 @@ export class MapScene extends Phaser.Scene {
             target,
           });
         }
-        const nodeWorld = tileCenterToWorld(resource.tx, resource.ty, ISO_CONFIG);
-        this.unitRenderer.addMoveMarker(nodeWorld.wx, nodeWorld.wy);
+        this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
         return;
       }
 
-      // 3. Right-click on an owned building -> assist build, repair, farm, or drop off cargo
-      if (clickedBuilding && clickedBuilding.playerId === 0 && villagerIds.length > 0) {
-        const building = clickedBuilding;
-        if (!building.isComplete) {
+      if (building.hp < building.maxHp) {
+        this.world.enqueueCommand({
+          type: 'repair',
+          playerId: 0,
+          unitIds: villagerIds,
+          buildingId: building.id,
+        });
+        if (nonVillagerIds.length > 0) {
           this.world.enqueueCommand({
-            type: 'assistBuild',
+            type: 'move',
             playerId: 0,
-            unitIds: villagerIds,
+            unitIds: nonVillagerIds,
+            target,
+          });
+        }
+        this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
+        return;
+      }
+
+      if (building.type === 'farm' && building.farmFoodRemaining > 0) {
+        this.world.enqueueCommand({
+          type: 'workFarm',
+          playerId: 0,
+          unitIds: villagerIds,
+          buildingId: building.id,
+        });
+        if (nonVillagerIds.length > 0) {
+          this.world.enqueueCommand({
+            type: 'move',
+            playerId: 0,
+            unitIds: nonVillagerIds,
+            target,
+          });
+        }
+        this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
+        return;
+      }
+
+      if (building.isDropoff) {
+        const carrierIds = selectedUnits
+          .filter((u) => u.type === 'villager' && u.carryAmount > 0)
+          .map((u) => u.id);
+        const otherIds = selectedUnits
+          .filter((u) => !(u.type === 'villager' && u.carryAmount > 0))
+          .map((u) => u.id);
+
+        if (carrierIds.length > 0) {
+          this.world.enqueueCommand({
+            type: 'dropoff',
+            playerId: 0,
+            unitIds: carrierIds,
             buildingId: building.id,
           });
-          if (nonVillagerIds.length > 0) {
+          if (otherIds.length > 0) {
             this.world.enqueueCommand({
               type: 'move',
               playerId: 0,
-              unitIds: nonVillagerIds,
+              unitIds: otherIds,
               target,
             });
           }
           this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
           return;
-        }
-
-        if (building.hp < building.maxHp) {
-          this.world.enqueueCommand({
-            type: 'repair',
-            playerId: 0,
-            unitIds: villagerIds,
-            buildingId: building.id,
-          });
-          if (nonVillagerIds.length > 0) {
-            this.world.enqueueCommand({
-              type: 'move',
-              playerId: 0,
-              unitIds: nonVillagerIds,
-              target,
-            });
-          }
-          this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
-          return;
-        }
-
-        if (building.type === 'farm' && building.farmFoodRemaining > 0) {
-          this.world.enqueueCommand({
-            type: 'workFarm',
-            playerId: 0,
-            unitIds: villagerIds,
-            buildingId: building.id,
-          });
-          if (nonVillagerIds.length > 0) {
-            this.world.enqueueCommand({
-              type: 'move',
-              playerId: 0,
-              unitIds: nonVillagerIds,
-              target,
-            });
-          }
-          this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
-          return;
-        }
-
-        if (building.isDropoff) {
-          const carrierIds = selectedUnits
-            .filter((u) => u.type === 'villager' && u.carryAmount > 0)
-            .map((u) => u.id);
-          const otherIds = selectedUnits
-            .filter((u) => !(u.type === 'villager' && u.carryAmount > 0))
-            .map((u) => u.id);
-
-          if (carrierIds.length > 0) {
-            this.world.enqueueCommand({
-              type: 'dropoff',
-              playerId: 0,
-              unitIds: carrierIds,
-              buildingId: building.id,
-            });
-            if (otherIds.length > 0) {
-              this.world.enqueueCommand({
-                type: 'move',
-                playerId: 0,
-                unitIds: otherIds,
-                target,
-              });
-            }
-            this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
-            return;
-          }
         }
       }
     }

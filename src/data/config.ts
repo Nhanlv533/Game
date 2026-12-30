@@ -75,8 +75,10 @@ export const MOVEMENT_CONFIG = {
 } as const;
 
 export const SELECTION_CONFIG = {
-  /** Screen pixel radius around a unit's rendered position for single-click picking. */
+  /** Screen pixel radius fallback (kept for legacy references; picking now uses tight sprite hitboxes). */
   pickRadiusPx: 18,
+  /** Extra screen-pixel tolerance applied ONLY on right-click targeting of moving enemies/wildlife. */
+  rightClickPickPaddingPx: 3,
   /** Max time between clicks (ms) to trigger double-click same-type selection. */
   doubleClickMs: 320,
   selectionRingColor: 0x55efc4,
@@ -87,6 +89,17 @@ export const SELECTION_CONFIG = {
   boxStrokeAlpha: 0.9,
   moveMarkerColor: 0x55efc4,
   moveMarkerDurationMs: 420,
+} as const;
+
+export const EFFECT_CONFIG = {
+  /** Hard cap on active world particles so 200-unit battles remain >= 50 FPS. */
+  maxParticles: 90,
+  /** Work animation cycle frequency (full lift-and-strike cycles per second). */
+  workCycleHz: 2.1,
+  /** Combat swing cycle frequency (strikes per second visual rhythm). */
+  combatCycleHz: 2.4,
+  /** Particle lifetime bounds in milliseconds. */
+  particleLifetimeMs: 360,
 } as const;
 
 export const TERRAIN_VISUAL_CONFIG = {
