@@ -79,10 +79,12 @@
           <button id="fullscreen-btn" class="hud-btn" type="button" data-active="false">Toàn màn hình</button>
           <button id="menu-btn" class="hud-btn" type="button">Menu</button>
           <button id="surrender-btn" class="hud-btn hud-btn-danger" type="button">Đầu hàng</button>
+          <button id="sound-toggle-btn" class="hud-btn hud-btn-icon" type="button" data-muted="false" aria-label="Toggle sound" title="Âm thanh: Bật">🔊</button>
           <button id="locale-toggle" class="hud-btn hud-btn-accent" type="button" aria-label="Switch language">VI</button>
         </div>
       </header>
 
+      <div id="fps-badge" data-visible="false" aria-live="off">FPS: 60 • 0 quân</div>
       <div id="pause-banner" role="status" data-visible="false"></div>
       <div id="spectator-banner" role="status" data-visible="false"></div>
       <div id="hud-toast" role="status" aria-live="polite" data-visible="false"></div>

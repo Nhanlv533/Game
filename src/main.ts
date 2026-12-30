@@ -1,5 +1,6 @@
 import './style.css';
 import Phaser from 'phaser';
+import { SoundEngine } from './audio';
 import { GameWorld, generateMap } from './core';
 import { TERRAIN_VISUAL_CONFIG } from './data/config';
 import { DEFAULT_LOCALE, nextLocale, type Locale } from './data/i18n';
@@ -82,12 +83,35 @@ function buildWorldFromConfig(config: MatchConfig): GameWorld {
   return world;
 }
 
+function build200UnitBenchmarkWorld(seed: number): { world: GameWorld; config: MatchConfig } {
+  const config: MatchConfig = {
+    ...createDefaultMatchConfig(seed),
+    mapSize: 'medium',
+    fogMode: 'revealed',
+  };
+  const gameMap = generateMap(seed, { mapSize: 'medium', playerCount: 2 });
+  const world = new GameWorld(gameMap, seed);
+  world.setup200UnitBenchmark();
+  return { world, config };
+}
+
 let currentLocale: Locale = DEFAULT_LOCALE;
 let activeMatchConfig: MatchConfig = createDefaultMatchConfig();
 let hasStartedMatch = false;
 let matchEnded = false;
 
-const initialWorld = buildWorldFromConfig(activeMatchConfig);
+const soundEngine = new SoundEngine();
+const autoBenchmark = new URLSearchParams(window.location.search).get('bench') === '200';
+const initialBench = autoBenchmark ? build200UnitBenchmarkWorld(activeMatchConfig.seed) : null;
+const initialWorld = initialBench ? initialBench.world : buildWorldFromConfig(activeMatchConfig);
+if (initialBench) {
+  activeMatchConfig = initialBench.config;
+}
+
+const syncAudioUi = (): void => {
+  hud.setSoundMuted(soundEngine.isMuted());
+  mainMenu.setAudioState(soundEngine.getVolume(), soundEngine.isMuted());
+};
 
 const minimap = new Minimap({
   onFocusGridPos: (pos) => {
@@ -100,6 +124,7 @@ const minimap = new Minimap({
 
 const commandPanel = new CommandPanel({
   onStartBuild: (buildingType) => {
+    soundEngine.play('ui_click');
     mapScene.startBuildPlacement(buildingType);
   },
   onCancelPlacement: () => {
@@ -109,23 +134,29 @@ const commandPanel = new CommandPanel({
     mapScene.cancelAttackMoveMode();
   },
   onTrainUnit: (buildingId, unitType) => {
+    soundEngine.play('ui_click');
     mapScene.issueTrainUnit(buildingId, unitType);
   },
   onCancelTrain: (buildingId, queueIndex) => {
+    soundEngine.play('ui_click');
     mapScene.issueCancelTrain(buildingId, queueIndex);
   },
   onCancelConstruction: (buildingId) => {
+    soundEngine.play('ui_click');
     mapScene.issueCancelConstruction(buildingId);
   },
   onAdvanceAge: (buildingId) => {
+    soundEngine.play('ui_click');
     mapScene.issueAdvanceAge(buildingId);
   },
   onCancelAdvanceAge: (buildingId) => {
+    soundEngine.play('ui_click');
     mapScene.issueCancelAdvanceAge(buildingId);
   },
 });
 
 const toggleAllLocales = (): void => {
+  soundEngine.play('ui_click');
   currentLocale = nextLocale(currentLocale);
   hud.setLocale(currentLocale);
   commandPanel.setLocale(currentLocale);
@@ -133,6 +164,7 @@ const toggleAllLocales = (): void => {
 };
 
 const launchMatch = (config: MatchConfig): void => {
+  soundEngine.play('ui_click');
   activeMatchConfig = config;
   hasStartedMatch = true;
   matchEnded = false;
@@ -143,15 +175,41 @@ const launchMatch = (config: MatchConfig): void => {
   hud.setGameSpeed(mapScene.getGameSpeed());
 };
 
+const launchBenchmark200 = (): void => {
+  soundEngine.play('ui_click');
+  const { world, config } = build200UnitBenchmarkWorld(activeMatchConfig.seed);
+  activeMatchConfig = config;
+  hasStartedMatch = true;
+  matchEnded = false;
+  hud.hideMatchModal();
+  hud.setFpsVisible(true);
+  mapScene.startNewMatch(world, config, { disableAi: true, centerOnMidMap: true });
+  mapScene.setMenuPaused(false);
+  hud.setGameSpeed(mapScene.setGameSpeed(1));
+};
+
 const mainMenu = new MainMenu(
   {
     onStartMatch: (config) => {
       launchMatch(config);
     },
+    onStartBenchmark200: () => {
+      launchBenchmark200();
+    },
     onResumeMatch: () => {
+      soundEngine.play('ui_click');
       mapScene.setMenuPaused(false);
     },
     onToggleLocale: toggleAllLocales,
+    onVolumeChange: (vol) => {
+      soundEngine.setVolume(vol);
+      syncAudioUi();
+    },
+    onToggleMute: () => {
+      soundEngine.toggleMute();
+      syncAudioUi();
+      soundEngine.play('ui_click');
+    },
   },
   activeMatchConfig
 );
@@ -159,15 +217,19 @@ const mainMenu = new MainMenu(
 const hud = new MapHud({
   onToggleLocale: toggleAllLocales,
   onToggleEdgeScroll: () => {
+    soundEngine.play('ui_click');
     mapScene.setEdgeScrollEnabled(!mapScene.isEdgeScrollEnabled());
   },
   onToggleFullscreen: () => {
+    soundEngine.play('ui_click');
     void toggleFullscreen();
   },
   onResetCamera: () => {
+    soundEngine.play('ui_click');
     mapScene.resetCameraToHome();
   },
   onOpenMenu: () => {
+    soundEngine.play('ui_click');
     mapScene.setMenuPaused(true);
     hud.hideMatchModal();
     mainMenu.open(hasStartedMatch && !matchEnded);
@@ -179,19 +241,28 @@ const hud = new MapHud({
     mapScene.zoomByStep(-1);
   },
   onSpeedUp: () => {
+    soundEngine.play('ui_click');
     hud.setGameSpeed(mapScene.stepGameSpeed(1));
   },
   onSpeedDown: () => {
+    soundEngine.play('ui_click');
     hud.setGameSpeed(mapScene.stepGameSpeed(-1));
   },
   onSpeedCycle: () => {
+    soundEngine.play('ui_click');
     hud.setGameSpeed(mapScene.cycleQuickGameSpeed());
   },
   onCycleIdleVillager: (selectAll) => {
     mapScene.cycleIdleVillager(selectAll);
   },
   onTogglePause: () => {
+    soundEngine.play('ui_click');
     mapScene.toggleUserPause();
+  },
+  onToggleSound: () => {
+    soundEngine.toggleMute();
+    syncAudioUi();
+    soundEngine.play('ui_click');
   },
   onSurrender: () => {
     mapScene.issueSurrender();
@@ -199,6 +270,13 @@ const hud = new MapHud({
   onPlayAgain: () => {
     launchMatch(activeMatchConfig);
   },
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'F3') {
+    e.preventDefault();
+    hud.toggleFpsVisible();
+  }
 });
 
 document.addEventListener('fullscreenchange', () => {
@@ -272,16 +350,30 @@ const mapScene = new MapScene(
     onMinimapUpdate: (world, view, nowMs, force) => {
       minimap.render(world, view, nowMs, force);
     },
+    onSoundEffect: (id) => {
+      soundEngine.play(id);
+    },
+    onFpsSample: (fps, unitCount) => {
+      hud.setFpsInfo(fps, unitCount);
+    },
   },
   activeMatchConfig
 );
 
-// Start paused behind the Main Menu until the user clicks "Start New Game"
-mapScene.setMenuPaused(true);
-
+syncAudioUi();
 hud.setLocale(currentLocale);
 commandPanel.setLocale(currentLocale);
 mainMenu.setLocale(currentLocale);
+
+if (autoBenchmark) {
+  hasStartedMatch = true;
+  mainMenu.close();
+  hud.setFpsVisible(true);
+  mapScene.setMenuPaused(false);
+} else {
+  // Start paused behind the Main Menu until the user clicks "Start New Game"
+  mapScene.setMenuPaused(true);
+}
 
 const gameConfig: Phaser.Types.Core.GameConfig = {
   type: Phaser.AUTO,
@@ -297,3 +389,14 @@ const gameConfig: Phaser.Types.Core.GameConfig = {
 };
 
 new Phaser.Game(gameConfig);
+
+if (autoBenchmark) {
+  // Center camera on mid-map clash once scene initializes
+  window.setTimeout(() => {
+    mapScene.centerCameraOnGrid({
+      x: initialWorld.map.width * 0.5,
+      y: initialWorld.map.height * 0.5,
+    });
+  }, 250);
+}
+

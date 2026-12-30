@@ -15,6 +15,7 @@ import {
   type Wildlife,
 } from '../core';
 import { BUILDING_STATS, type BuildingType } from '../data/buildings';
+import type { SoundEffectId } from '../data/audio';
 import {
   CAMERA_CONFIG,
   ISO_CONFIG,
@@ -92,6 +93,8 @@ export interface MapSceneCallbacks {
     nowMs: number,
     force: boolean
   ) => void;
+  readonly onSoundEffect?: (id: SoundEffectId) => void;
+  readonly onFpsSample?: (fps: number, unitCount: number) => void;
 }
 
 const MAP_CHUNK_MAX_PX = 2048;
@@ -137,6 +140,9 @@ export class MapScene extends Phaser.Scene {
   private gameSpeed: number = SIMULATION_CONFIG.defaultSpeed;
   private menuPaused = false;
   private userPaused = false;
+  private aiDisabled = false;
+  private fpsEma = 60;
+  private lastFpsEmitMs = 0;
   private sceneCreated = false;
 
   constructor(
@@ -208,9 +214,14 @@ export class MapScene extends Phaser.Scene {
     return this.userPaused;
   }
 
-  startNewMatch(world: GameWorld, matchConfig: MatchConfig): void {
+  startNewMatch(
+    world: GameWorld,
+    matchConfig: MatchConfig,
+    options?: { readonly disableAi?: boolean; readonly centerOnMidMap?: boolean }
+  ): void {
     this.world = world;
     this.matchConfig = matchConfig;
+    this.aiDisabled = Boolean(options?.disableAi);
     this.clock.reset();
     this.rebuildAiControllers();
     this.hoveredTile = null;
@@ -237,6 +248,12 @@ export class MapScene extends Phaser.Scene {
     this.cameraController.destroy();
     this.bakeStaticMapTextures();
     this.initControllersAndEmitState();
+    if (options?.centerOnMidMap) {
+      this.centerCameraOnGrid({
+        x: this.world.map.width * 0.5,
+        y: this.world.map.height * 0.5,
+      });
+    }
   }
 
   create(): void {
@@ -395,11 +412,17 @@ export class MapScene extends Phaser.Scene {
           if (!selectedUnits.some((u) => u.type === 'villager')) {
             this.selectionController.cancelBuildPlacement();
           }
+          if (selectedUnits.length > 0) {
+            this.callbacks.onSoundEffect?.('select');
+          }
           this.callbacks.onSelectionChange?.(selectedUnits);
           this.emitCommandPanelIfChanged(true);
         },
         onSelectedBuildingChange: (buildingId) => {
           const building = buildingId !== null ? (this.world.getBuilding(buildingId) ?? null) : null;
+          if (building) {
+            this.callbacks.onSoundEffect?.('select');
+          }
           const isAlly = building ? this.world.areAllies(0, building.playerId) : false;
           this.callbacks.onSelectedBuildingChange?.(building, isAlly);
           this.emitCommandPanelIfChanged(true);
@@ -460,6 +483,7 @@ export class MapScene extends Phaser.Scene {
             target,
           });
           this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy, ATTACK_MARKER_COLOR);
+          this.callbacks.onSoundEffect?.('order_attack');
         },
         onRightClickBuildingOrder: (buildingId, target, tile, worldPos) => {
           this.handleRightClickBuildingOrder(buildingId, target, tile, worldPos);
@@ -509,14 +533,25 @@ export class MapScene extends Phaser.Scene {
   }
 
   override update(time: number, delta: number): void {
+    if (delta > 0 && delta < 250) {
+      const instantFps = 1000 / delta;
+      this.fpsEma = this.fpsEma * 0.88 + instantFps * 0.12;
+    }
+    if (time - this.lastFpsEmitMs >= 300) {
+      this.lastFpsEmitMs = time;
+      this.callbacks.onFpsSample?.(Math.round(this.fpsEma), this.world.getUnits().length);
+    }
+
     const simPaused = this.menuPaused || this.userPaused;
     const stepped = simPaused
       ? 0
       : this.clock.advance(
           delta,
           (_tick, dtSec) => {
-            for (const ai of this.aiControllers) {
-              ai.update(this.world);
+            if (!this.aiDisabled) {
+              for (const ai of this.aiControllers) {
+                ai.update(this.world);
+              }
             }
             this.world.step(dtSec);
           },
@@ -565,6 +600,14 @@ export class MapScene extends Phaser.Scene {
       const notifications = this.world.drainNotifications(0);
       for (const n of notifications) {
         this.callbacks.onNotification?.(n.code);
+        if (n.code !== 'age_2_reached' && n.code !== 'player_eliminated') {
+          this.callbacks.onSoundEffect?.('error');
+        }
+      }
+
+      const soundEvents = this.world.drainSoundEvents(0);
+      for (const ev of soundEvents) {
+        this.callbacks.onSoundEffect?.(ev.kind);
       }
 
       const age0 = this.world.getPlayerAge(0);
@@ -593,6 +636,8 @@ export class MapScene extends Phaser.Scene {
         this.selectionController.cancelBuildPlacement();
         this.selectionController.cancelAttackMoveMode();
         this.callbacks.onSpectatorChange?.(false);
+        const isVictory = outcome.winner === 0 || outcome.winnerPlayerIds.includes(0);
+        this.callbacks.onSoundEffect?.(isVictory ? 'victory' : 'defeat');
         this.callbacks.onMatchOutcomeChange?.(outcome, this.world.isPlayerEliminated(0));
       }
 
@@ -657,7 +702,8 @@ export class MapScene extends Phaser.Scene {
       visibleWildlife,
       this.selectionController.getInspectedWildlifeId(),
       getPlayerColor,
-      isAlly
+      isAlly,
+      view
     );
 
     this.fogRenderer.render(
@@ -665,7 +711,8 @@ export class MapScene extends Phaser.Scene {
       this.world.map.width,
       this.world.map.height,
       view,
-      isFullyRevealed
+      isFullyRevealed,
+      this.world.fog.getVersion()
     );
 
     this.callbacks.onMinimapUpdate?.(this.world, view, time, false);
@@ -1174,6 +1221,7 @@ export class MapScene extends Phaser.Scene {
       target,
     });
     this.unitRenderer.addMoveMarker(worldPos.wx, worldPos.wy);
+    this.callbacks.onSoundEffect?.('order_move');
   }
 
   private emitResourcesIfChanged(): void {

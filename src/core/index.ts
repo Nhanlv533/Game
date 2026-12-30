@@ -37,6 +37,8 @@ export type { ClusterSpec, ResourceNode } from './resource';
 export { SeededRng } from './rng';
 export type {
   Command,
+  CoreSoundEvent,
+  CoreSoundEventKind,
   GameNotification,
   GridPos,
   MatchEndReason,

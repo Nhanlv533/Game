@@ -60,6 +60,8 @@ import {
 import { SeededRng } from './rng';
 import type {
   Command,
+  CoreSoundEvent,
+  CoreSoundEventKind,
   GameNotification,
   GridPos,
   MatchOutcome,
@@ -151,6 +153,7 @@ export class GameWorld {
   private readonly projectiles: Projectile[] = [];
   private readonly commandQueue: Command[] = [];
   private readonly notifications: GameNotification[] = [];
+  private readonly soundEvents: CoreSoundEvent[] = [];
 
   private activePlayers: PlayerId[] = [0, 1];
   private readonly playerTeamGroup: Record<PlayerId, number> = {
@@ -443,6 +446,49 @@ export class GameWorld {
 
   private emitNotification(playerId: PlayerId, code: NotificationCode): void {
     this.notifications.push({ playerId, code });
+  }
+
+  drainSoundEvents(viewerId: PlayerId): CoreSoundEvent[] {
+    if (this.soundEvents.length === 0) {
+      return [];
+    }
+    const drained = this.soundEvents.splice(0, this.soundEvents.length);
+    const out: CoreSoundEvent[] = [];
+    for (const ev of drained) {
+      if (
+        ev.kind === 'build_place' ||
+        ev.kind === 'build_complete' ||
+        ev.kind === 'train_complete' ||
+        ev.kind === 'under_attack'
+      ) {
+        if (ev.playerId === viewerId) {
+          out.push(ev);
+        }
+        continue;
+      }
+      if (ev.kind === 'age_up') {
+        if (this.areAllies(viewerId, ev.playerId)) {
+          out.push(ev);
+        }
+        continue;
+      }
+      // Spatial combat sounds (melee_hit, arrow_shot): play only if own/ally or visible in Fog
+      if (
+        this.areAllies(viewerId, ev.playerId) ||
+        (ev.pos !== undefined && this.fog.isPointVisible(viewerId, ev.pos.x, ev.pos.y))
+      ) {
+        out.push(ev);
+      }
+    }
+    return out;
+  }
+
+  private emitSoundEvent(kind: CoreSoundEventKind, playerId: PlayerId, pos?: GridPos): void {
+    // Cap buffered sound events so long headless simulations never accumulate unbounded memory
+    if (this.soundEvents.length >= 64) {
+      return;
+    }
+    this.soundEvents.push({ kind, playerId, pos });
   }
 
   hasResources(playerId: PlayerId, cost: ResourceCost): boolean {
@@ -1005,6 +1051,89 @@ export class GameWorld {
       }
     }
     return spawned;
+  }
+
+  /**
+   * Stage 8 stress-test setup: spawns 200 active units (100 Player 0 vs 100 Player 1,
+   * mixed Infantry/Archers/Cavalry/Villagers) facing off across mid-map with Revealed fog
+   * so all 200 units are actively simulated, rendered, and fighting simultaneously.
+   */
+  setup200UnitBenchmark(): readonly Unit[] {
+    this.setupInitialMatch({
+      player0Villagers: 0,
+      player1Villagers: 0,
+      matchConfig: {
+        mapSize: 'medium',
+        seed: this.map.seed,
+        globalDifficulty: 'normal',
+        fogMode: 'revealed',
+        players: [
+          { playerId: 0, isHuman: true, team: 1, colorId: 'blue', difficulty: 'normal' },
+          { playerId: 1, isHuman: false, team: 2, colorId: 'red', difficulty: 'normal' },
+        ],
+      },
+    });
+
+    const composition: readonly { readonly type: UnitType; readonly count: number }[] = [
+      { type: 'infantry', count: 35 },
+      { type: 'archer', count: 35 },
+      { type: 'cavalry', count: 20 },
+      { type: 'villager', count: 10 },
+    ];
+
+    const midX = Math.floor(this.map.width * 0.5);
+    const midY = Math.floor(this.map.height * 0.5);
+    const p0Anchor: GridPos = { x: Math.max(8, midX - 9) + 0.5, y: Math.min(this.map.height - 9, midY + 9) + 0.5 };
+    const p1Anchor: GridPos = { x: Math.min(this.map.width - 9, midX + 9) + 0.5, y: Math.max(8, midY - 9) + 0.5 };
+
+    const p0Slots = computeFormationTargets(this.map, p0Anchor, 100);
+    const p1Slots = computeFormationTargets(this.map, p1Anchor, 100);
+
+    const allSpawned: Unit[] = [];
+    const p0MilitaryIds: number[] = [];
+    const p1MilitaryIds: number[] = [];
+
+    let idx0 = 0;
+    for (const entry of composition) {
+      for (let i = 0; i < entry.count; i += 1) {
+        const slot = p0Slots[idx0++] ?? p0Anchor;
+        const u = this.spawnUnit(0, entry.type, slot.x, slot.y);
+        allSpawned.push(u);
+        if (entry.type !== 'villager') {
+          p0MilitaryIds.push(u.id);
+        }
+      }
+    }
+
+    let idx1 = 0;
+    for (const entry of composition) {
+      for (let i = 0; i < entry.count; i += 1) {
+        const slot = p1Slots[idx1++] ?? p1Anchor;
+        const u = this.spawnUnit(1, entry.type, slot.x, slot.y);
+        allSpawned.push(u);
+        if (entry.type !== 'villager') {
+          p1MilitaryIds.push(u.id);
+        }
+      }
+    }
+
+    // Issue opposing Attack-Move orders toward mid-map so both 100-unit armies immediately clash
+    const clashPoint: GridPos = { x: midX + 0.5, y: midY + 0.5 };
+    this.enqueueCommand({
+      type: 'attackMove',
+      playerId: 0,
+      unitIds: p0MilitaryIds,
+      target: clashPoint,
+    });
+    this.enqueueCommand({
+      type: 'attackMove',
+      playerId: 1,
+      unitIds: p1MilitaryIds,
+      target: clashPoint,
+    });
+
+    this.recomputeFog();
+    return allSpawned;
   }
 
   enqueueCommand(command: Command): void {
@@ -1960,6 +2089,7 @@ export class GameWorld {
               unit.attackFlashTarget = { x: targetUnit.x, y: targetUnit.y };
               const dmg = computeUnitDamage(unit.attack, unit.type, targetUnit.type);
               this.applyDamageToUnit(targetUnit, dmg, { x: unit.x, y: unit.y });
+              this.emitSoundEvent('melee_hit', unit.playerId, { x: targetUnit.x, y: targetUnit.y });
             }
           }
         } else {
@@ -2133,6 +2263,7 @@ export class GameWorld {
       COMBAT_CONFIG.projectileHitRadius
     );
     this.projectiles.push(projectile);
+    this.emitSoundEvent('arrow_shot', playerId, { x: startX, y: startY });
     return projectile;
   }
 
@@ -2231,6 +2362,7 @@ export class GameWorld {
     for (const pid of this.activePlayers) {
       if (!this.areAllies(victimId, pid)) continue;
       this.fog.registerCombatAlert(pid, victimPos.x, victimPos.y);
+      this.emitSoundEvent('under_attack', pid, victimPos);
       if (attackerPos && !this.fog.isPointVisible(pid, attackerPos.x, attackerPos.y)) {
         this.fog.registerTempReveal(pid, attackerPos.x, attackerPos.y);
       }
@@ -2497,6 +2629,7 @@ export class GameWorld {
     const stats = BUILDING_STATS[buildingType];
     this.deductResources(playerId, stats.cost);
     const foundation = this.addBuilding(playerId, buildingType, tile.tx, tile.ty, false);
+    this.emitSoundEvent('build_place', playerId, getBuildingCenter(foundation));
 
     const center = getBuildingCenter(foundation);
     villagers.sort((a, b) => {
@@ -2835,6 +2968,7 @@ export class GameWorld {
 
     // Notify ONLY the advancing player (keeps opponent's Age 2 secret for fog of war)
     this.emitNotification(playerId, 'age_2_reached');
+    this.emitSoundEvent('age_up', playerId);
   }
 
   private handleCancelTrainCommand(
@@ -3092,6 +3226,7 @@ export class GameWorld {
         building.buildProgress = 1;
         building.isComplete = true;
         building.hp = building.maxHp;
+        this.emitSoundEvent('build_complete', building.playerId, getBuildingCenter(building));
 
         if (building.type === 'farm') {
           building.farmFoodRemaining = BUILDING_CONFIG.farmFoodAmount;
@@ -3252,6 +3387,7 @@ export class GameWorld {
     const spawnX = spawnTile ? spawnTile.tx + 0.5 : center.x;
     const spawnY = spawnTile ? spawnTile.ty + 0.5 : center.y;
     const unit = this.spawnUnit(building.playerId, unitType, spawnX, spawnY);
+    this.emitSoundEvent('train_complete', building.playerId, { x: spawnX, y: spawnY });
 
     if (building.rallyPoint) {
       if (unit.type === 'villager' && building.rallyPoint.resourceId !== null) {

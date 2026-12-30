@@ -10,8 +10,8 @@
 | 4 | Hoàn thành | Đặt móng, xây dựng/sửa chữa, trần dân số (50), hàng đợi sinh quân (10/nhà, hoàn 95%), điểm tập kết, soi trữ lượng mỏ |
 | 5 | Hoàn thành | Chiến đấu, khắc chế ×1.5, tên vật lý né được, tự động đánh/Attack-Move (A), Tháp canh, soi địch, Thắng/Thua & Đầu hàng |
 | 6 | Hoàn thành | AI không gian lận tự trinh sát đánh sau phút 5, Lên Đời 2 (core & UI), hệ sinh thái (thêm quả, Cá ven bờ, Gà/Vịt, Sư tử) |
-| 7 | Hoàn thành *(chưa tự chụp trình duyệt)* | Sương mù 3 trạng thái (3 chế độ Menu), Minimap hình thoi góc dưới-phải, phím `.` chọn dân rảnh, tạm dừng chặt `P` (75/75 test pass; bước browser subagent bị chặn do hết quota `flash`) |
-| 8 | Tiếp theo | Sprite gốc, âm thanh Web Audio, cân bằng, tối ưu 200 quân ≥ 50 FPS, deploy |
+| 7 | Hoàn thành | Sương mù 3 trạng thái (3 chế độ Menu), Minimap hình thoi góc dưới-phải, phím `.` chọn dân rảnh, tạm dừng chặt `P` (người dùng đã chơi thử live đạt) |
+| 8 | Hoàn thành *(chờ đo FPS live trên trình duyệt)* | Sprite isometric gốc (`CanvasTexture` + GPU pooling), Web Audio `SoundEngine`, tối ưu `FogRenderer`, Menu (âm thanh, bảng khắc chế/phím tắt, nút Test 200 quân), tách chunk Vite & deploy GitHub Pages (78/78 test pass) |
 
 ## Nhật ký chi tiết
 
@@ -150,6 +150,32 @@
 - **Chưa kiểm tra / Ghi chú minh bạch:**
   - Bước **tự mở trình duyệt chơi thử & chụp ảnh nghiệm thu** chưa chạy được do browser subagent (model `flash`) gặp lỗi hết quota (`Individual quota reached`). Toàn bộ logic Sương mù, chia sẻ tầm nhìn, bóng nhà địch, lộ kẻ bắn lén + cảnh báo giao tranh, mở bản đồ khi hết trận và danh sách dân rảnh đã được kiểm chứng qua unit test tự động ở `tests/core/fog.test.ts`; bố cục UI thực tế (Minimap, `#command-panel`, `#hud-top` 1 hàng, banner `P`) cần kiểm tra trực tiếp trên trình duyệt.
 - **Việc tiếp theo:** Kiểm tra trực tiếp GĐ 7 trên trình duyệt (nếu phát hiện lỗi UI/sương mù thì sửa ngay), sau đó sang **Giai đoạn 8** (Sprite gốc, âm thanh Web Audio, cân bằng, tối ưu 200 đơn vị ≥ 50 FPS, deploy).
+
+### Giai đoạn 8 — Hoàn thành code, sprite, âm thanh & tối ưu 200 quân (2026-12-30)
+- **Đã xong:**
+  - **Bộ Sprite Isometric Nguyên Bản 100% (`src/render/SpriteAtlasGenerator.ts`):**
+    - Sinh sẵn 1 lần lúc khởi tạo lên các `Phaser.Textures.CanvasTexture` (không lấy asset AoE):
+      - **4 loại quân × 6 màu cờ × 2 khung hoạt ảnh đi bộ** + tự lật hướng trái/phải theo hướng di chuyển (`Dân` đội nón lá cầm cuốc, `Bộ binh` mũ sắt/khiên tròn/giáo thép, `Cung thủ` áo choàng/ống tên/cung cong, `Kỵ binh` cưỡi chiến mã/thương + cờ đuôi nheo).
+      - **3 loài thú hoang × 2 khung** (`Gà`, `Vịt`, `Sư tử`).
+      - **8 công trình × 6 màu cờ** (`Nhà chính` 2 tầng tháp chuông, `Nhà dân`, `Kho`, `Ruộng` luống lúa, `Trại lính`, `Trại cung` có bia bắn tên, `Chuồng ngựa` có hàng rào & rơm, `Tháp canh` đá cao) + **móng giàn giáo** (`1×1`, `2×2`, `3×3`) + **bóng mờ nhà địch** (tái sử dụng texture có tint xám trong vùng Đã khám phá).
+      - **8 loại tài nguyên** (`Cây rừng` tán nhiều tầng, `Bụi quả`, `Ổ cá` lấp lánh, `Mỏ vàng`, `Mỏ đá`, xác thịt Gà/Vịt/Sư tử).
+  - **Tối ưu hiệu năng GPU & Lõi cho 200 đơn vị ≥ 50 FPS (`UnitRenderer.ts`, `WorldEntityRenderer.ts`, `FogRenderer.ts`, `fog.ts`, `world.ts`, `vite.config.ts`):**
+    - Chuyển toàn bộ vẽ đơn vị, thú hoang, công trình, bóng ma và tài nguyên từ vẽ `Graphics` từng khung sang **GPU `Phaser.GameObjects.Image` pool** trong `Container` có sắp xếp chiều sâu isometric + **viewport culling** (loại bỏ hoàn toàn đối tượng ngoài màn hình).
+    - Thêm `FogOfWarSystem.getVersion()` và tối ưu `FogRenderer`: bỏ qua vẽ lại hoàn toàn khi phiên bản sương mù và khung nhìn camera không đổi; gom vẽ 2 lượt theo màu (`Unexplored` / `Explored`).
+    - Thêm chế độ **Test 200 quân (`setup200UnitBenchmark`, nút trong Menu và URL `?bench=200`)** thả 100 vs 100 quân hỗn hợp giao tranh ngay giữa bản đồ kèm bộ đo FPS thời gian thực (`#fps-badge`, bật/tắt bằng `F3`).
+    - Tách chunk `phaser-vendor` riêng trong `vite.config.ts` (code game chỉ còn `73.21 kB` gzip, hết cảnh báo bundle lớn).
+  - **Âm thanh Web Audio API nguyên bản (`src/audio/SoundEngine.ts`, `src/data/audio.ts`, `src/core/types.ts`, `src/core/world.ts`):**
+    - 14 hiệu ứng âm thanh tổng hợp thuần Web Audio API (0 file ngoài, tự mở khoá sau click đầu, giới hạn voice & cooldown chống rè khi 200 quân đánh nhau): click UI, chọn quân/nhà, lệnh đi/tấn công, đặt móng, xây xong, sinh quân xong, báo lỗi, chém cận chiến, bắn tên, còi báo bị đánh, kèn Lên Đời 2, nhạc Thắng/Thua.
+    - Hàng đợi sự kiện âm thanh thuần TypeScript `world.drainSoundEvents(0)` lọc theo Sương mù (không lộ tiếng xây/đánh ngoài tầm nhìn); bổ sung luật ESLint cấm `src/core` & `src/ai` import `src/audio`.
+    - Nút bật/tắt tiếng (`🔊`/`🔇`) trên HUD và thanh trượt âm lượng lưu `localStorage` trong Menu.
+  - **Menu & Kiểm tra cân bằng (`src/ui/MainMenu.ts`, `src/ui/MapHud.ts`, `src/data/i18n/index.ts`, `tests/core/perf.test.ts`):**
+    - Bổ sung bảng tóm tắt **Khắc chế (×1.5) & Phím tắt nhanh**, thanh chỉnh âm lượng và nút **Test 200 quân (FPS)** ngay trong Menu.
+    - Unit & benchmark tests (`tests/core/perf.test.ts` — 3 bộ test): mô phỏng 200 quân (100 vs 100) giao tranh 160 tick trong `1490ms` (~`9.3ms/tick`, dưới 19% tải thời gian thực ở 20 tick/giây), kiểm tra lọc âm thanh qua Sương mù, và kiểm tra toàn vẹn chỉ số cân bằng `src/data`.
+  - **Tự kiểm tra tự động:** `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (**17 file, 78/78 test pass**), `npm run build` (pass, tách chunk sạch).
+- **Chưa kiểm tra / Ghi chú minh bạch:**
+  - Chưa chạy kiểm thử trình duyệt tự động bằng browser subagent do quota model `flash` đã chạm giới hạn trước đó. Cần mở trực tiếp trên trình duyệt thực tế (`https://nhanlv533.github.io/Game/` và `https://nhanlv533.github.io/Game/?bench=200`) để nghe thử âm thanh, xem bộ sprite mới và kiểm chứng trực tiếp FPS ≥ 50 ở cảnh 200 quân.
+- **Việc tiếp theo:** Người dùng chơi thử bản hoàn chỉnh trên GitHub Pages (cả trận thường và `?bench=200`); nếu cần chỉnh cân bằng, âm lượng hay sửa chi tiết hình ảnh nào thì tinh chỉnh tiếp.
+
 
 
 

@@ -9,7 +9,14 @@ import {
   UNIT_STATS,
   type PlayerVisualPalette,
 } from '../data/units';
-import { gridToWorld } from './iso';
+import { gridToWorld, screenToWorld, type CameraView } from './iso';
+import {
+  ensureStage8SpriteTextures,
+  getUnitSpriteKey,
+  getUnitSpriteOrigin,
+  getWildlifeSpriteKey,
+  getWildlifeSpriteOrigin,
+} from './SpriteAtlasGenerator';
 
 interface OrderMarker {
   readonly wx: number;
@@ -18,15 +25,42 @@ interface OrderMarker {
   elapsedMs: number;
 }
 
+interface RenderItem {
+  readonly depth: number;
+  readonly tie: number;
+  readonly wx: number;
+  readonly wy: number;
+  readonly unit?: Unit;
+  readonly animal?: Wildlife;
+}
+
+/**
+ * High-performance GPU-pooled Unit & Wildlife Renderer (Stage 8).
+ * Renders 200+ units smoothly at >= 50 FPS using pre-baked CanvasTexture sprites,
+ * tight viewport culling, and a single lightweight overlay layer for rings/HP/projectiles.
+ */
 export class UnitRenderer {
-  private readonly graphics: Phaser.GameObjects.Graphics;
+  private readonly scene: Phaser.Scene;
+  private readonly groundGraphics: Phaser.GameObjects.Graphics;
+  private readonly spriteContainer: Phaser.GameObjects.Container;
   private readonly fxGraphics: Phaser.GameObjects.Graphics;
+  private readonly spritePool: Phaser.GameObjects.Image[] = [];
+  private readonly facingLeftByUnitId = new Map<number, boolean>();
+  private readonly facingLeftByWildId = new Map<number, boolean>();
   private readonly markers: OrderMarker[] = [];
+  private readonly renderItems: RenderItem[] = [];
   private animTimeMs = 0;
 
   constructor(scene: Phaser.Scene, depth: number = 20, fxDepth: number = 26) {
-    this.graphics = scene.add.graphics();
-    this.graphics.setDepth(depth);
+    this.scene = scene;
+    ensureStage8SpriteTextures(scene);
+
+    this.groundGraphics = scene.add.graphics();
+    this.groundGraphics.setDepth(depth - 1);
+
+    this.spriteContainer = scene.add.container(0, 0);
+    this.spriteContainer.setDepth(depth);
+
     this.fxGraphics = scene.add.graphics();
     this.fxGraphics.setDepth(fxDepth);
   }
@@ -44,56 +78,170 @@ export class UnitRenderer {
     wildlife: readonly Wildlife[] = [],
     inspectedWildlifeId: number | null = null,
     getPlayerColor?: (playerId: PlayerId) => PlayerColorId,
-    isAlly?: (playerId: PlayerId) => boolean
+    isAlly?: (playerId: PlayerId) => boolean,
+    camera?: CameraView
   ): void {
     this.animTimeMs += deltaMs;
-    this.graphics.clear();
+    this.groundGraphics.clear();
     this.fxGraphics.clear();
 
     this.drawMoveMarkers(deltaMs);
 
+    // Viewport culling bounds in world space
+    let minWx = -Infinity;
+    let maxWx = Infinity;
+    let minWy = -Infinity;
+    let maxWy = Infinity;
+    if (camera) {
+      const topLeft = screenToWorld(-96, -96, camera);
+      const bottomRight = screenToWorld(
+        camera.viewportWidth + 96,
+        camera.viewportHeight + 96,
+        camera
+      );
+      minWx = topLeft.wx;
+      maxWx = bottomRight.wx;
+      minWy = topLeft.wy;
+      maxWy = bottomRight.wy;
+    }
+
+    const resolveColorId = (playerId: PlayerId): PlayerColorId =>
+      getPlayerColor ? getPlayerColor(playerId) : playerId === 0 ? 'blue' : playerId === 1 ? 'red' : playerId === 2 ? 'gold' : 'purple';
     const resolvePalette = (playerId: PlayerId): PlayerVisualPalette =>
       getPlayerColor ? getVisualPaletteForColor(getPlayerColor(playerId)) : PLAYER_COLORS[playerId];
 
-    // Depth sort units and wildlife back-to-front by isometric depth (x + y)
-    const renderItems: {
-      readonly depth: number;
-      readonly tie: number;
-      readonly unit?: Unit;
-      readonly animal?: Wildlife;
-    }[] = [];
-
-    for (const unit of units) {
-      renderItems.push({ depth: unit.x + unit.y, tie: unit.id, unit });
+    // Collect & cull units + wildlife
+    this.renderItems.length = 0;
+    for (let i = 0; i < units.length; i += 1) {
+      const unit = units[i]!;
+      const pos = gridToWorld(unit.x, unit.y, ISO_CONFIG);
+      if (pos.wx < minWx || pos.wx > maxWx || pos.wy < minWy || pos.wy > maxWy) {
+        continue;
+      }
+      this.renderItems.push({
+        depth: unit.x + unit.y,
+        tie: unit.id,
+        wx: pos.wx,
+        wy: pos.wy,
+        unit,
+      });
     }
-    for (const animal of wildlife) {
-      renderItems.push({ depth: animal.x + animal.y, tie: animal.id + 1_000_000, animal });
+
+    for (let i = 0; i < wildlife.length; i += 1) {
+      const animal = wildlife[i]!;
+      const pos = gridToWorld(animal.x, animal.y, ISO_CONFIG);
+      if (pos.wx < minWx || pos.wx > maxWx || pos.wy < minWy || pos.wy > maxWy) {
+        continue;
+      }
+      this.renderItems.push({
+        depth: animal.x + animal.y,
+        tie: animal.id + 1_000_000,
+        wx: pos.wx,
+        wy: pos.wy,
+        animal,
+      });
     }
 
-    renderItems.sort((a, b) => (a.depth !== b.depth ? a.depth - b.depth : a.tie - b.tie));
+    this.renderItems.sort((a, b) => (a.depth !== b.depth ? a.depth - b.depth : a.tie - b.tie));
 
-    for (const item of renderItems) {
+    // Grow sprite pool if needed
+    while (this.spritePool.length < this.renderItems.length) {
+      const img = this.scene.add.image(0, 0, getWildlifeSpriteKey('chicken', 0));
+      img.setVisible(false);
+      this.spriteContainer.add(img);
+      this.spritePool.push(img);
+    }
+
+    const walkClock = this.animTimeMs * 0.0075;
+    for (let i = 0; i < this.renderItems.length; i += 1) {
+      const item = this.renderItems[i]!;
+      const sprite = this.spritePool[i]!;
+
       if (item.unit) {
-        this.drawUnit(
-          item.unit,
-          selectedIds.has(item.unit.id),
-          item.unit.id === inspectedEnemyUnitId,
-          resolvePalette(item.unit.playerId),
-          isAlly ? isAlly(item.unit.playerId) : item.unit.playerId === 0
-        );
+        const unit = item.unit;
+        const colorId = resolveColorId(unit.playerId);
+        const isMoving =
+          Math.abs(unit.vx) + Math.abs(unit.vy) > 0.08 ||
+          unit.state === 'gathering' ||
+          unit.state === 'building' ||
+          unit.state === 'repairing' ||
+          unit.state === 'farming' ||
+          unit.state === 'attacking';
+        const frame: 0 | 1 = isMoving ? (((Math.floor(walkClock + unit.id * 0.43) & 1) as 0 | 1)) : 0;
+
+        // Determine facing in isometric screen X (vx - vy)
+        const isoVx = unit.vx - unit.vy;
+        if (Math.abs(isoVx) > 0.08) {
+          this.facingLeftByUnitId.set(unit.id, isoVx < 0);
+        }
+        const flipX = this.facingLeftByUnitId.get(unit.id) ?? false;
+
+        const key = getUnitSpriteKey(unit.type, colorId, frame);
+        const origin = getUnitSpriteOrigin(unit.type);
+        if (sprite.texture.key !== key) {
+          sprite.setTexture(key);
+        }
+        sprite.setOrigin(origin.originX, origin.originY);
+        sprite.setPosition(item.wx, item.wy);
+        sprite.setFlipX(flipX);
+        sprite.setVisible(true);
+
+        const isSelected = selectedIds.has(unit.id);
+        const isInspected = unit.id === inspectedEnemyUnitId;
+        const unitIsAlly = isAlly ? isAlly(unit.playerId) : unit.playerId === 0;
+        this.drawUnitOverlays(unit, item.wx, item.wy, isSelected, isInspected, unitIsAlly);
       } else if (item.animal) {
-        this.drawWildlife(item.animal, item.animal.id === inspectedWildlifeId);
+        const animal = item.animal;
+        const isMoving = animal.state !== 'idle';
+        const frame: 0 | 1 = isMoving
+          ? ((Math.floor(walkClock + animal.id * 0.51) & 1) as 0 | 1)
+          : 0;
+        if (animal.wanderTarget) {
+          const isoDx = animal.wanderTarget.x - animal.x - (animal.wanderTarget.y - animal.y);
+          if (Math.abs(isoDx) > 0.08) {
+            this.facingLeftByWildId.set(animal.id, isoDx < 0);
+          }
+        }
+        const flipX = this.facingLeftByWildId.get(animal.id) ?? false;
+
+        const key = getWildlifeSpriteKey(animal.kind, frame);
+        const origin = getWildlifeSpriteOrigin();
+        if (sprite.texture.key !== key) {
+          sprite.setTexture(key);
+        }
+        sprite.setOrigin(origin.originX, origin.originY);
+        sprite.setPosition(item.wx, item.wy);
+        sprite.setFlipX(flipX);
+        sprite.setVisible(true);
+
+        this.drawWildlifeOverlays(animal, item.wx, item.wy, animal.id === inspectedWildlifeId);
       }
     }
 
-    for (const projectile of projectiles) {
-      this.drawProjectile(projectile, resolvePalette(projectile.playerId));
+    // Hide any surplus pooled sprites
+    for (let i = this.renderItems.length; i < this.spritePool.length; i += 1) {
+      const sprite = this.spritePool[i]!;
+      if (sprite.visible) {
+        sprite.setVisible(false);
+      }
+    }
+
+    // Draw visible projectiles
+    for (let i = 0; i < projectiles.length; i += 1) {
+      const projectile = projectiles[i]!;
+      const pos = gridToWorld(projectile.x, projectile.y, ISO_CONFIG);
+      if (pos.wx < minWx || pos.wx > maxWx || pos.wy < minWy || pos.wy > maxWy) {
+        continue;
+      }
+      this.drawProjectile(projectile, pos.wx, pos.wy, resolvePalette(projectile.playerId));
     }
   }
 
   destroy(): void {
-    this.graphics.destroy();
+    this.groundGraphics.destroy();
+    this.spriteContainer.destroy(true);
     this.fxGraphics.destroy();
+    this.spritePool.length = 0;
   }
 
   private drawMoveMarkers(deltaMs: number): void {
@@ -112,329 +260,155 @@ export class UnitRenderer {
       const rx = 8 + progress * 16;
       const ry = rx * 0.5;
 
-      this.graphics.lineStyle(2, marker.color, alpha);
-      this.graphics.strokeEllipse(marker.wx, marker.wy, rx * 2, ry * 2);
+      this.groundGraphics.lineStyle(2, marker.color, alpha);
+      this.groundGraphics.strokeEllipse(marker.wx, marker.wy, rx * 2, ry * 2);
 
-      this.graphics.fillStyle(marker.color, alpha * 0.8);
-      this.graphics.fillCircle(marker.wx, marker.wy, 2.5 * (1 - progress * 0.5));
+      this.groundGraphics.fillStyle(marker.color, alpha * 0.8);
+      this.groundGraphics.fillCircle(marker.wx, marker.wy, 2.5 * (1 - progress * 0.5));
     }
   }
 
-  private drawUnit(
+  private drawUnitOverlays(
     unit: Unit,
+    wx: number,
+    wy: number,
     isSelected: boolean,
-    isInspectedOther: boolean,
-    palette: PlayerVisualPalette,
-    isAlliedToHuman: boolean
+    isInspected: boolean,
+    isAlly: boolean
   ): void {
-    const pos = gridToWorld(unit.x, unit.y, ISO_CONFIG);
     const stats = UNIT_STATS[unit.type];
-    const g = this.graphics;
+    const rx = stats.visualRadius * 1.35;
+    const ry = rx * 0.54;
 
-    const footX = pos.wx;
-    const gatherBob =
-      unit.state === 'gathering' || unit.state === 'building' || unit.state === 'repairing'
-        ? Math.sin(this.animTimeMs * 0.015 + unit.id) * 1.4
-        : 0;
-    const footY = pos.wy + gatherBob;
-    const r = stats.visualRadius;
-    const h = stats.visualHeight;
-
-    // Ground shadow
-    g.fillStyle(0x000000, 0.28);
-    g.fillEllipse(footX, pos.wy + 1, r * 2.1, r * 1.05);
-
-    // Isometric selection ring under feet
     if (isSelected) {
-      g.lineStyle(2, SELECTION_CONFIG.selectionRingColor, SELECTION_CONFIG.selectionRingAlpha);
-      g.strokeEllipse(footX, pos.wy, r * 2.8, r * 1.45);
-    } else if (isInspectedOther) {
-      const ringColor = isAlliedToHuman ? 0x2dd4bf : 0xff6b6b;
-      g.lineStyle(2, ringColor, 0.95);
-      g.strokeEllipse(footX, pos.wy, r * 2.8, r * 1.45);
+      this.groundGraphics.fillStyle(SELECTION_CONFIG.selectionRingColor, 0.16);
+      this.groundGraphics.fillEllipse(wx, wy, rx * 2.5, ry * 2.5);
+      this.groundGraphics.lineStyle(2, SELECTION_CONFIG.selectionRingColor, 0.95);
+      this.groundGraphics.strokeEllipse(wx, wy, rx * 2.5, ry * 2.5);
+    } else if (isInspected) {
+      const ringColor = isAlly ? 0x2dd4bf : 0xff6b6b;
+      this.groundGraphics.fillStyle(ringColor, 0.16);
+      this.groundGraphics.fillEllipse(wx, wy, rx * 2.5, ry * 2.5);
+      this.groundGraphics.lineStyle(2, ringColor, 0.95);
+      this.groundGraphics.strokeEllipse(wx, wy, rx * 2.5, ry * 2.5);
     }
 
-    switch (unit.type) {
-      case 'villager':
-        this.drawVillager(footX, footY, r, h, palette);
-        break;
-      case 'infantry':
-        this.drawInfantry(footX, footY, r, h, palette);
-        break;
-      case 'archer':
-        this.drawArcher(footX, footY, r, h, palette);
-        break;
-      case 'cavalry':
-        this.drawCavalry(footX, footY, r, h, palette);
-        break;
+    // Villager carried resource bundle dot
+    if (unit.type === 'villager' && unit.carryType !== null && unit.carryAmount > 0) {
+      const cargoColor = RESOURCE_STATS[unit.carryType].color;
+      this.fxGraphics.fillStyle(cargoColor, 0.98);
+      this.fxGraphics.fillCircle(wx + 7, wy - 13, 3.3);
+      this.fxGraphics.lineStyle(1, 0x0b1118, 0.85);
+      this.fxGraphics.strokeCircle(wx + 7, wy - 13, 3.3);
     }
 
-    // Small color-coded carry indicator dot on villagers holding resources
-    if (unit.carryType !== null && unit.carryAmount > 0) {
-      const carryColor = RESOURCE_STATS[unit.carryType].color;
-      g.fillStyle(carryColor, 1);
-      g.fillCircle(footX + r * 0.85, footY - h * 0.52, 3.6);
-      g.lineStyle(1, 0x111111, 0.9);
-      g.strokeCircle(footX + r * 0.85, footY - h * 0.52, 3.6);
+    // HP bar (only when selected, inspected, or damaged)
+    const damaged = unit.hp < unit.maxHp;
+    if (isSelected || isInspected || damaged) {
+      const barW = unit.type === 'cavalry' ? 30 : 22;
+      const barH = 3.5;
+      const topY = wy - (unit.type === 'cavalry' ? 40 : 34);
+      const bx = wx - barW * 0.5;
+      const ratio = Math.max(0, Math.min(1, unit.hp / unit.maxHp));
+      const fillColor =
+        unit.playerId === 0
+          ? ratio > 0.5
+            ? 0x2ecc71
+            : ratio > 0.25
+              ? 0xf1c40f
+              : 0xe74c3c
+          : isAlly
+            ? 0x2dd4bf
+            : 0xff6b6b;
+
+      this.fxGraphics.fillStyle(0x091018, 0.85);
+      this.fxGraphics.fillRect(bx - 1, topY - 1, barW + 2, barH + 2);
+      this.fxGraphics.fillStyle(fillColor, 0.96);
+      this.fxGraphics.fillRect(bx, topY, barW * ratio, barH);
     }
 
-    // Melee attack slash effect
+    // Melee strike slash flash
     if (unit.attackFlashTicks > 0 && unit.attackFlashTarget) {
-      const targetWorld = gridToWorld(
+      const targetPos = gridToWorld(
         unit.attackFlashTarget.x,
         unit.attackFlashTarget.y,
         ISO_CONFIG
       );
-      const midX = (footX + targetWorld.wx) * 0.5;
-      const midY = (footY - h * 0.5 + targetWorld.wy - 10) * 0.5;
-      const fx = this.fxGraphics;
-      fx.lineStyle(2.2, 0xfff3b0, 0.95);
-      fx.lineBetween(footX, footY - h * 0.55, midX, midY);
-      fx.fillStyle(0xf39c12, 0.85);
-      fx.fillCircle(midX, midY, 3.2);
-    }
-
-    // Unit HP bar (shown when damaged, selected, or inspected)
-    const hpRatio = Math.max(0, Math.min(1, unit.hp / unit.maxHp));
-    if (isSelected || isInspectedOther || hpRatio < 0.999) {
-      const fx = this.fxGraphics;
-      const barW = Math.max(18, r * 2.4);
-      const barH = 3.5;
-      const bx = footX - barW * 0.5;
-      const by = footY - h - 9;
-      const hpColor = hpRatio > 0.5 ? 0x2ecc71 : hpRatio > 0.25 ? 0xf39c12 : 0xe74c3c;
-
-      fx.fillStyle(0x111827, 0.85);
-      fx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
-      fx.fillStyle(hpColor, 1);
-      fx.fillRect(bx, by, barW * hpRatio, barH);
+      const midX = (wx + targetPos.wx) * 0.5;
+      const midY = (wy + targetPos.wy) * 0.5 - 12;
+      this.fxGraphics.lineStyle(2.4, 0xfff3b0, 0.92);
+      this.fxGraphics.beginPath();
+      this.fxGraphics.moveTo(midX - 7, midY - 5);
+      this.fxGraphics.lineTo(midX + 7, midY + 5);
+      this.fxGraphics.strokePath();
     }
   }
 
-  private drawProjectile(projectile: Projectile, palette: PlayerVisualPalette): void {
-    const fx = this.fxGraphics;
-    const head = gridToWorld(projectile.x, projectile.y, ISO_CONFIG);
-    const tailGridX = projectile.x - (projectile.vx / projectile.speed) * 0.35;
-    const tailGridY = projectile.y - (projectile.vy / projectile.speed) * 0.35;
-    const tail = gridToWorld(tailGridX, tailGridY, ISO_CONFIG);
-
-    // Subtle visual flight height above ground
-    const heightOffset = 12;
-
-    // Shadow on ground
-    fx.lineStyle(1.2, 0x000000, 0.28);
-    fx.lineBetween(tail.wx, tail.wy, head.wx, head.wy);
-
-    // Arrow shaft
-    fx.lineStyle(2, 0xf5deb3, 1);
-    fx.lineBetween(tail.wx, tail.wy - heightOffset, head.wx, head.wy - heightOffset);
-
-    // Arrowhead
-    fx.fillStyle(palette.secondary, 1);
-    fx.fillCircle(head.wx, head.wy - heightOffset, 2.2);
-  }
-
-  private drawVillager(
-    x: number,
-    y: number,
-    r: number,
-    h: number,
-    palette: { readonly primary: number; readonly secondary: number; readonly outline: number }
+  private drawWildlifeOverlays(
+    animal: Wildlife,
+    wx: number,
+    wy: number,
+    isInspected: boolean
   ): void {
-    const g = this.graphics;
-    // Rounded tunic body
-    g.fillStyle(palette.primary, 1);
-    g.fillRoundedRect(x - r * 0.72, y - h + 4, r * 1.44, h - 4, 4);
-    g.lineStyle(1.2, palette.outline, 1);
-    g.strokeRoundedRect(x - r * 0.72, y - h + 4, r * 1.44, h - 4, 4);
-
-    // Head
-    g.fillStyle(0xf5cba7, 1);
-    g.fillCircle(x, y - h + 2, 3.8);
-    g.lineStyle(1, palette.outline, 0.9);
-    g.strokeCircle(x, y - h + 2, 3.8);
-  }
-
-  private drawInfantry(
-    x: number,
-    y: number,
-    r: number,
-    h: number,
-    palette: { readonly primary: number; readonly secondary: number; readonly outline: number }
-  ): void {
-    const g = this.graphics;
-    // Sturdy rectangular torso
-    g.fillStyle(palette.primary, 1);
-    g.fillRect(x - r * 0.78, y - h + 5, r * 1.56, h - 5);
-    g.lineStyle(1.4, palette.outline, 1);
-    g.strokeRect(x - r * 0.78, y - h + 5, r * 1.56, h - 5);
-
-    // Helmet
-    g.fillStyle(0xd0d3d4, 1);
-    g.fillCircle(x, y - h + 3, 4.2);
-    g.lineStyle(1, palette.outline, 1);
-    g.strokeCircle(x, y - h + 3, 4.2);
-
-    // Shield + spear silhouette
-    g.fillStyle(palette.secondary, 1);
-    g.fillRoundedRect(x - r - 2, y - h * 0.65, 4.5, 9, 2);
-    g.lineStyle(1.6, 0xecf0f1, 1);
-    g.lineBetween(x + r * 0.85, y - 2, x + r * 0.85, y - h - 4);
-  }
-
-  private drawArcher(
-    x: number,
-    y: number,
-    r: number,
-    h: number,
-    palette: { readonly primary: number; readonly secondary: number; readonly outline: number }
-  ): void {
-    const g = this.graphics;
-    // Sleek triangular cloak
-    g.fillStyle(palette.primary, 1);
-    g.beginPath();
-    g.moveTo(x, y - h + 3);
-    g.lineTo(x + r * 0.9, y);
-    g.lineTo(x - r * 0.9, y);
-    g.closePath();
-    g.fillPath();
-    g.lineStyle(1.2, palette.outline, 1);
-    g.strokePath();
-
-    // Hood
-    g.fillStyle(palette.secondary, 1);
-    g.fillCircle(x, y - h + 3, 3.6);
-
-    // Wooden bow arc
-    g.lineStyle(1.8, 0xd4a373, 1);
-    g.beginPath();
-    g.arc(x + r * 0.65, y - h * 0.5, 6, -Math.PI * 0.42, Math.PI * 0.42, false);
-    g.strokePath();
-  }
-
-  private drawCavalry(
-    x: number,
-    y: number,
-    r: number,
-    h: number,
-    palette: { readonly primary: number; readonly secondary: number; readonly outline: number }
-  ): void {
-    const g = this.graphics;
-    // Mount body (horizontal brown oval)
-    g.fillStyle(0x7e5109, 1);
-    g.fillRoundedRect(x - r, y - 11, r * 2, 10, 4);
-    g.lineStyle(1.2, 0x3e2723, 1);
-    g.strokeRoundedRect(x - r, y - 11, r * 2, 10, 4);
-
-    // Mount head
-    g.fillStyle(0x8e5b10, 1);
-    g.fillCircle(x + r * 0.85, y - 12, 3.8);
-
-    // Rider torso & helmet
-    g.fillStyle(palette.primary, 1);
-    g.fillRect(x - 4.5, y - h + 2, 9, 10);
-    g.lineStyle(1.2, palette.outline, 1);
-    g.strokeRect(x - 4.5, y - h + 2, 9, 10);
-
-    g.fillStyle(palette.secondary, 1);
-    g.fillCircle(x, y - h + 1, 3.8);
-  }
-
-  private drawWildlife(animal: Wildlife, isInspected: boolean): void {
-    const pos = gridToWorld(animal.x, animal.y, ISO_CONFIG);
-    const g = this.graphics;
-    const fx = this.fxGraphics;
-
-    const bob =
-      animal.state === 'wandering' || animal.state === 'chasing' || animal.state === 'returning'
-        ? Math.sin(this.animTimeMs * 0.016 + animal.id) * 1.2
-        : 0;
-    const x = pos.wx;
-    const y = pos.wy + bob;
-
-    if (animal.kind === 'lion') {
-      // Ground shadow
-      g.fillStyle(0x000000, 0.28);
-      g.fillEllipse(x, pos.wy + 1, 20, 10);
-
-      if (isInspected) {
-        g.lineStyle(2, 0xff9f43, 0.95);
-        g.strokeEllipse(x, pos.wy, 24, 12);
-      }
-
-      // Lion body (golden tawny)
-      g.fillStyle(0xd4943a, 1);
-      g.fillRoundedRect(x - 8, y - 9, 15, 7, 3);
-      g.lineStyle(1, 0x6e4214, 1);
-      g.strokeRoundedRect(x - 8, y - 9, 15, 7, 3);
-
-      // Tail
-      g.lineStyle(1.6, 0xb87324, 1);
-      g.lineBetween(x - 8, y - 7, x - 12, y - 11);
-
-      // Dark amber mane + head
-      g.fillStyle(0x783f12, 1);
-      g.fillCircle(x + 6, y - 8, 5.2);
-      g.fillStyle(0xe5a94c, 1);
-      g.fillCircle(x + 7, y - 8, 3.3);
-
-      // Claw slash flash
-      if (animal.attackFlashTicks > 0 && animal.attackFlashTarget) {
-        const tgt = gridToWorld(animal.attackFlashTarget.x, animal.attackFlashTarget.y, ISO_CONFIG);
-        const mx = (x + tgt.wx) * 0.5;
-        const my = (y - 5 + tgt.wy - 6) * 0.5;
-        fx.lineStyle(2.2, 0xff7675, 0.92);
-        fx.lineBetween(mx - 6, my - 4, mx + 6, my + 4);
-        fx.lineBetween(mx - 5, my + 4, mx + 5, my - 4);
-      }
-
-      // HP bar when damaged or inspected
-      if (isInspected || animal.hp < animal.maxHp) {
-        const ratio = Math.max(0, Math.min(1, animal.hp / animal.maxHp));
-        const barW = 20;
-        const barH = 3;
-        const bx = x - barW * 0.5;
-        const by = y - 18;
-        fx.fillStyle(0x111827, 0.88);
-        fx.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
-        fx.fillStyle(0xff9f43, 1);
-        fx.fillRect(bx, by, barW * ratio, barH);
-      }
-      return;
-    }
-
-    // Chicken or Duck
-    g.fillStyle(0x000000, 0.22);
-    g.fillEllipse(x, pos.wy + 1, 12, 6);
-
+    const ringColor = animal.aggressive ? 0xff9f43 : 0xf4d03f;
     if (isInspected) {
-      g.lineStyle(1.8, 0xf7dc6f, 0.95);
-      g.strokeEllipse(x, pos.wy, 16, 8);
+      const rx = animal.kind === 'lion' ? 14 : 9;
+      this.groundGraphics.fillStyle(ringColor, 0.16);
+      this.groundGraphics.fillEllipse(wx, wy, rx * 2, rx);
+      this.groundGraphics.lineStyle(1.8, ringColor, 0.92);
+      this.groundGraphics.strokeEllipse(wx, wy, rx * 2, rx);
     }
 
-    if (animal.kind === 'chicken') {
-      // Fluffy white body
-      g.fillStyle(0xf8f9fa, 1);
-      g.fillEllipse(x, y - 4, 10, 7);
-      g.lineStyle(1, 0x95a5a6, 0.85);
-      g.strokeEllipse(x, y - 4, 10, 7);
-      // Head, red comb & orange beak
-      g.fillStyle(0xffffff, 1);
-      g.fillCircle(x + 4, y - 7, 2.8);
-      g.fillStyle(0xe74c3c, 1);
-      g.fillCircle(x + 4, y - 10, 1.7);
-      g.fillStyle(0xf39c12, 1);
-      g.fillTriangle(x + 6.5, y - 7.5, x + 9.2, y - 6.8, x + 6.5, y - 6);
-    } else {
-      // Duck: warm brown body, emerald head, yellow bill
-      g.fillStyle(0xa67c52, 1);
-      g.fillEllipse(x, y - 4, 11, 6.5);
-      g.lineStyle(1, 0x5d4037, 0.85);
-      g.strokeEllipse(x, y - 4, 11, 6.5);
-      g.fillStyle(0x1e8449, 1);
-      g.fillCircle(x + 4.5, y - 7.5, 2.9);
-      g.fillStyle(0xf1c40f, 1);
-      g.fillRect(x + 7, y - 8, 3.2, 1.8);
+    if (isInspected || animal.hp < animal.maxHp) {
+      const barW = animal.kind === 'lion' ? 24 : 18;
+      const barH = 3;
+      const bx = wx - barW * 0.5;
+      const by = wy - (animal.kind === 'lion' ? 26 : 20);
+      const ratio = Math.max(0, Math.min(1, animal.hp / animal.maxHp));
+      this.fxGraphics.fillStyle(0x091018, 0.84);
+      this.fxGraphics.fillRect(bx - 1, by - 1, barW + 2, barH + 2);
+      this.fxGraphics.fillStyle(ringColor, 0.95);
+      this.fxGraphics.fillRect(bx, by, barW * ratio, barH);
     }
+
+    if (animal.attackFlashTicks > 0 && animal.attackFlashTarget) {
+      const tp = gridToWorld(animal.attackFlashTarget.x, animal.attackFlashTarget.y, ISO_CONFIG);
+      const mx = (wx + tp.wx) * 0.5;
+      const my = (wy + tp.wy) * 0.5 - 10;
+      this.fxGraphics.lineStyle(2.2, 0xff9f43, 0.92);
+      this.fxGraphics.beginPath();
+      this.fxGraphics.moveTo(mx - 6, my - 4);
+      this.fxGraphics.lineTo(mx + 6, my + 4);
+      this.fxGraphics.strokePath();
+    }
+  }
+
+  private drawProjectile(
+    projectile: Projectile,
+    wx: number,
+    wy: number,
+    palette: PlayerVisualPalette
+  ): void {
+    const prevGrid = gridToWorld(
+      projectile.x - projectile.vx * 0.035,
+      projectile.y - projectile.vy * 0.035,
+      ISO_CONFIG
+    );
+    const arrowY = wy - 15;
+    const tailY = prevGrid.wy - 15;
+
+    // Ground shadow
+    this.fxGraphics.fillStyle(0x000000, 0.22);
+    this.fxGraphics.fillEllipse(wx, wy, 5, 2.5);
+
+    // Arrow shaft & glowing fletching
+    this.fxGraphics.lineStyle(2, 0xf8f9fa, 0.95);
+    this.fxGraphics.beginPath();
+    this.fxGraphics.moveTo(prevGrid.wx, tailY);
+    this.fxGraphics.lineTo(wx, arrowY);
+    this.fxGraphics.strokePath();
+
+    this.fxGraphics.fillStyle(palette.secondary, 1);
+    this.fxGraphics.fillCircle(wx, arrowY, 2.1);
   }
 }

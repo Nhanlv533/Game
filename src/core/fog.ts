@@ -78,6 +78,7 @@ export class FogOfWarSystem {
   private readonly tempReveals: Record<PlayerId, TempRevealZone[]>;
   private readonly combatAlerts: Record<PlayerId, CombatAlertPing[]>;
   private nextAlertId = 1;
+  private version = 0;
 
   constructor(width: number, height: number, mode: FogMode = 'standard') {
     this.width = width;
@@ -104,6 +105,10 @@ export class FogOfWarSystem {
     return this.mode;
   }
 
+  getVersion(): number {
+    return this.version;
+  }
+
   reset(mode: FogMode = 'standard'): void {
     this.mode = mode;
     const fillVal =
@@ -119,6 +124,7 @@ export class FogOfWarSystem {
       this.tempReveals[pid].length = 0;
       this.combatAlerts[pid].length = 0;
     }
+    this.version += 1;
   }
 
   getGrid(playerId: PlayerId): Uint8Array {
@@ -270,6 +276,7 @@ export class FogOfWarSystem {
         this.grids[pid].fill(FOG_VISIBLE);
         this.buildingGhosts[pid].clear();
       }
+      this.version += 1;
       return;
     }
 
@@ -346,6 +353,7 @@ export class FogOfWarSystem {
         }
       }
     }
+    this.version += 1;
   }
 
   private stampCircle(grid: Uint8Array, cx: number, cy: number, radius: number): void {

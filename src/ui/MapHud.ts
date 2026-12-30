@@ -27,6 +27,7 @@ export interface MapHudCallbacks {
   readonly onSpeedCycle: () => void;
   readonly onCycleIdleVillager: (selectAll: boolean) => void;
   readonly onTogglePause: () => void;
+  readonly onToggleSound: () => void;
   readonly onSurrender: () => void;
   readonly onPlayAgain: () => void;
 }
@@ -57,6 +58,10 @@ export class MapHud {
   private gameTimeSeconds = 0;
   private idleVillagerCount: number = RESOURCE_GATHER_CONFIG.standardStartingVillagers;
   private userPaused = false;
+  private soundMuted = false;
+  private fpsVisible = false;
+  private lastFps = 60;
+  private lastUnitCount = 0;
   private selectedUnits: readonly Unit[] = [];
   private selectedBuilding: Building | null = null;
   private selectedBuildingIsAlly = false;
@@ -106,6 +111,8 @@ export class MapHud {
   private readonly timerPausedEl: HTMLElement | null;
   private readonly pauseToggleButton: HTMLButtonElement | null;
   private readonly pauseBannerEl: HTMLElement | null;
+  private readonly fpsBadgeEl: HTMLElement | null;
+  private readonly soundToggleButton: HTMLButtonElement | null;
 
   private readonly unitsLabelEl: HTMLElement | null;
   private readonly unitsValueEl: HTMLElement | null;
@@ -156,6 +163,8 @@ export class MapHud {
     this.timerPausedEl = document.getElementById('hud-timer-paused');
     this.pauseToggleButton = document.getElementById('pause-toggle-btn') as HTMLButtonElement | null;
     this.pauseBannerEl = document.getElementById('pause-banner');
+    this.fpsBadgeEl = document.getElementById('fps-badge');
+    this.soundToggleButton = document.getElementById('sound-toggle-btn') as HTMLButtonElement | null;
 
     this.unitsLabelEl = document.getElementById('hud-units-label');
     this.unitsValueEl = document.getElementById('hud-units-value');
@@ -193,6 +202,7 @@ export class MapHud {
     this.resetCameraButton?.addEventListener('click', callbacks.onResetCamera);
     this.menuButton?.addEventListener('click', callbacks.onOpenMenu);
     this.surrenderButton?.addEventListener('click', callbacks.onSurrender);
+    this.soundToggleButton?.addEventListener('click', callbacks.onToggleSound);
     this.zoomInButton?.addEventListener('click', callbacks.onZoomIn);
     this.zoomOutButton?.addEventListener('click', callbacks.onZoomOut);
     this.speedUpButton?.addEventListener('click', callbacks.onSpeedUp);
@@ -243,6 +253,30 @@ export class MapHud {
   setUserPaused(paused: boolean): void {
     this.userPaused = paused;
     this.renderPauseState();
+  }
+
+  setSoundMuted(muted: boolean): void {
+    this.soundMuted = muted;
+    this.renderSoundState();
+  }
+
+  setFpsVisible(visible: boolean): void {
+    this.fpsVisible = visible;
+    this.renderFps();
+  }
+
+  toggleFpsVisible(): boolean {
+    this.fpsVisible = !this.fpsVisible;
+    this.renderFps();
+    return this.fpsVisible;
+  }
+
+  setFpsInfo(fps: number, unitCount: number): void {
+    this.lastFps = fps;
+    this.lastUnitCount = unitCount;
+    if (this.fpsVisible) {
+      this.renderFps();
+    }
   }
 
   setSelectedUnits(units: readonly Unit[]): void {
@@ -364,6 +398,8 @@ export class MapHud {
     this.renderIdleVillagers();
     this.renderTimer();
     this.renderPauseState();
+    this.renderSoundState();
+    this.renderFps();
     this.renderSelectionSummary();
     this.renderHover();
     this.renderCamera();
@@ -371,6 +407,28 @@ export class MapHud {
     this.renderFullscreen();
     this.renderSpectatorBanner();
     this.renderMatchModal();
+  }
+
+  private renderSoundState(): void {
+    if (!this.soundToggleButton) return;
+    this.soundToggleButton.textContent = this.soundMuted ? '🔇' : '🔊';
+    this.soundToggleButton.dataset.muted = String(this.soundMuted);
+    this.soundToggleButton.title = t(
+      this.soundMuted ? 'soundOffTitle' : 'soundOnTitle',
+      this.locale
+    );
+  }
+
+  private renderFps(): void {
+    if (!this.fpsBadgeEl) return;
+    this.fpsBadgeEl.dataset.visible = String(this.fpsVisible);
+    this.fpsBadgeEl.dataset.low = String(this.lastFps < 50);
+    if (this.fpsVisible) {
+      this.fpsBadgeEl.textContent = t('fpsLabel', this.locale, {
+        fps: this.lastFps,
+        units: this.lastUnitCount,
+      });
+    }
   }
 
   private renderTimer(): void {

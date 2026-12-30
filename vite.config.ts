@@ -9,6 +9,17 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: true,
+    chunkSizeWarningLimit: 1600,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/phaser')) {
+            return 'phaser-vendor';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   test: {
     include: ['tests/**/*.test.ts'],

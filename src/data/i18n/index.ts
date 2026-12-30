@@ -4,7 +4,7 @@ export const DEFAULT_LOCALE: Locale = 'vi';
 
 const vi = {
   gameTitle: 'Vương Triều',
-  stageBadge: 'GĐ 7 • Sương mù, Minimap & Phím tắt',
+  stageBadge: 'GĐ 8 • Sprite gốc, Âm thanh & Tối ưu 200 quân',
   languageToggle: 'VI',
   edgeScrollOn: 'Kéo viền: Bật',
   edgeScrollOff: 'Kéo viền: Tắt',
@@ -151,13 +151,22 @@ const vi = {
   color_purple: 'Tím',
   color_teal: 'Xanh ngọc',
   color_orange: 'Cam',
+  soundOnTitle: 'Âm thanh: Bật (bấm để tắt)',
+  soundOffTitle: 'Âm thanh: Tắt (bấm để bật)',
+  menuVolumeLabel: 'Âm thanh',
+  menuBenchmarkBtn: 'Test 200 quân (FPS)',
+  menuBenchmarkHint: 'Thả 200 quân giao tranh (100 vs 100) để đo FPS thực tế',
+  menuGuideTitle: 'Khắc chế & Phím tắt nhanh',
+  menuGuideCounters: 'Khắc chế (×1.5): Bộ binh > Kỵ binh > Cung thủ > Bộ binh',
+  menuGuideHotkeys: 'Phím: . Dân rảnh • P Tạm dừng • A Attack-Move • Q/W/E/R Xây • Ctrl+1..9 Nhóm • H Về nhà • F3 FPS',
+  fpsLabel: 'FPS: {fps} • {units} quân',
 } as const;
 
 export type TranslationKey = keyof typeof vi;
 
 const en: Record<TranslationKey, string> = {
   gameTitle: 'Realm of Ages',
-  stageBadge: 'Stage 7 • Fog of War, Minimap & Hotkeys',
+  stageBadge: 'Stage 8 • Original Sprites, Audio & 200-Unit Perf',
   languageToggle: 'EN',
   edgeScrollOn: 'Edge scroll: On',
   edgeScrollOff: 'Edge scroll: Off',
@@ -303,6 +312,15 @@ const en: Record<TranslationKey, string> = {
   color_purple: 'Purple',
   color_teal: 'Teal',
   color_orange: 'Orange',
+  soundOnTitle: 'Audio: On (click to mute)',
+  soundOffTitle: 'Audio: Muted (click to unmute)',
+  menuVolumeLabel: 'Audio',
+  menuBenchmarkBtn: '200-Unit FPS Test',
+  menuBenchmarkHint: 'Spawn a 100 vs 100 battle to measure live FPS performance',
+  menuGuideTitle: 'Counters & Quick Hotkeys',
+  menuGuideCounters: 'Counters (×1.5): Infantry > Cavalry > Archer > Infantry',
+  menuGuideHotkeys: 'Keys: . Idle villager • P Pause • A Attack-Move • Q/W/E/R Build • Ctrl+1..9 Groups • H Home • F3 FPS',
+  fpsLabel: 'FPS: {fps} • {units} units',
 };
 
 export const TRANSLATIONS: Record<Locale, Record<TranslationKey, string>> = {

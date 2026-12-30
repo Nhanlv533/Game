@@ -10,11 +10,19 @@ import {
 } from './iso';
 
 /**
- * High-performance isometric Fog of War renderer with tight viewport culling.
- * Draws only Unexplored (opaque shroud) and Explored (dimmed overlay) tiles currently in view.
+ * High-performance isometric Fog of War renderer (Stage 8 optimized).
+ * - Skips redundant redraws when neither the fog version nor the visible tile bounds changed.
+ * - Batches all Unexplored tiles into one fill pass and all Explored tiles into a second pass.
  */
 export class FogRenderer {
   private readonly graphics: Phaser.GameObjects.Graphics;
+  private lastFogVersion = -1;
+  private lastStartTx = -1;
+  private lastEndTx = -1;
+  private lastStartTy = -1;
+  private lastEndTy = -1;
+  private lastFullyRevealed = false;
+  private lastMapKey = '';
 
   constructor(scene: Phaser.Scene, depth: number = 22) {
     this.graphics = scene.add.graphics();
@@ -26,11 +34,16 @@ export class FogRenderer {
     mapWidth: number,
     mapHeight: number,
     camera: CameraView,
-    isFullyRevealed: boolean
+    isFullyRevealed: boolean,
+    fogVersion: number
   ): void {
     const g = this.graphics;
-    g.clear();
     if (isFullyRevealed) {
+      if (!this.lastFullyRevealed) {
+        g.clear();
+        this.lastFullyRevealed = true;
+        this.lastFogVersion = fogVersion;
+      }
       return;
     }
 
@@ -59,30 +72,61 @@ export class FogRenderer {
     const endTx = Math.min(mapWidth - 1, maxTx + 2);
     const startTy = Math.max(0, minTy - 2);
     const endTy = Math.min(mapHeight - 1, maxTy + 2);
+    const mapKey = `${mapWidth}x${mapHeight}`;
 
+    // Fast path: skip redraw completely if nothing visible changed
+    if (
+      !this.lastFullyRevealed &&
+      this.lastFogVersion === fogVersion &&
+      this.lastStartTx === startTx &&
+      this.lastEndTx === endTx &&
+      this.lastStartTy === startTy &&
+      this.lastEndTy === endTy &&
+      this.lastMapKey === mapKey
+    ) {
+      return;
+    }
+
+    this.lastFullyRevealed = false;
+    this.lastFogVersion = fogVersion;
+    this.lastStartTx = startTx;
+    this.lastEndTx = endTx;
+    this.lastStartTy = startTy;
+    this.lastEndTy = endTy;
+    this.lastMapKey = mapKey;
+
+    g.clear();
     if (startTx > endTx || startTy > endTy) {
       return;
     }
 
-    // Slight vertex expansion (0.75px) prevents sub-pixel seam lines between shaded diamonds
     const epsX = 0.75;
     const epsY = 0.4;
 
+    // Pass 1: all Unexplored tiles in a single fillStyle batch
+    g.fillStyle(FOG_VISUAL_CONFIG.unexploredColor, FOG_VISUAL_CONFIG.unexploredAlpha);
     for (let ty = startTy; ty <= endTy; ty += 1) {
       const rowOffset = ty * mapWidth;
       for (let tx = startTx; tx <= endTx; tx += 1) {
-        const state = fogGrid[rowOffset + tx];
-        if (state !== FOG_UNEXPLORED && state !== FOG_EXPLORED) {
-          continue;
-        }
-
+        if (fogGrid[rowOffset + tx] !== FOG_UNEXPLORED) continue;
         const [top, right, bottom, left] = getTileDiamondVertices(tx, ty, ISO_CONFIG);
-        if (state === FOG_UNEXPLORED) {
-          g.fillStyle(FOG_VISUAL_CONFIG.unexploredColor, FOG_VISUAL_CONFIG.unexploredAlpha);
-        } else {
-          g.fillStyle(FOG_VISUAL_CONFIG.exploredColor, FOG_VISUAL_CONFIG.exploredAlpha);
-        }
+        g.beginPath();
+        g.moveTo(top.wx, top.wy - epsY);
+        g.lineTo(right.wx + epsX, right.wy);
+        g.lineTo(bottom.wx, bottom.wy + epsY);
+        g.lineTo(left.wx - epsX, left.wy);
+        g.closePath();
+        g.fillPath();
+      }
+    }
 
+    // Pass 2: all Explored tiles in a single fillStyle batch
+    g.fillStyle(FOG_VISUAL_CONFIG.exploredColor, FOG_VISUAL_CONFIG.exploredAlpha);
+    for (let ty = startTy; ty <= endTy; ty += 1) {
+      const rowOffset = ty * mapWidth;
+      for (let tx = startTx; tx <= endTx; tx += 1) {
+        if (fogGrid[rowOffset + tx] !== FOG_EXPLORED) continue;
+        const [top, right, bottom, left] = getTileDiamondVertices(tx, ty, ISO_CONFIG);
         g.beginPath();
         g.moveTo(top.wx, top.wy - epsY);
         g.lineTo(right.wx + epsX, right.wy);

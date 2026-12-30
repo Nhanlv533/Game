@@ -22,8 +22,11 @@ import { FOG_MODE_ORDER } from '../data/vision';
 
 export interface MainMenuCallbacks {
   readonly onStartMatch: (config: MatchConfig) => void;
+  readonly onStartBenchmark200: () => void;
   readonly onResumeMatch: () => void;
   readonly onToggleLocale: () => void;
+  readonly onVolumeChange?: (volume: number) => void;
+  readonly onToggleMute?: () => void;
 }
 
 const TEAM_OPTIONS: readonly TeamSelection[] = [1, 2, 3, 4, 'ffa'];
@@ -36,6 +39,8 @@ export class MainMenu {
   private config: MatchConfig = createDefaultMatchConfig();
   private visible = true;
   private hasActiveMatch = false;
+  private volume = 0.55;
+  private muted = false;
 
   constructor(callbacks: MainMenuCallbacks, initialConfig?: MatchConfig) {
     this.overlayEl = document.getElementById('main-menu-overlay');
@@ -44,6 +49,14 @@ export class MainMenu {
       this.config = initialConfig;
     }
     this.render();
+  }
+
+  setAudioState(volume: number, muted: boolean): void {
+    this.volume = volume;
+    this.muted = muted;
+    if (this.visible) {
+      this.render();
+    }
   }
 
   getConfig(): MatchConfig {
@@ -499,9 +512,60 @@ export class MainMenu {
       card.appendChild(err);
     }
 
+    // Extras row: Quick counters/hotkeys guide + Audio slider
+    const extrasRow = document.createElement('div');
+    extrasRow.className = 'menu-extras-row';
+
+    const guideBox = document.createElement('div');
+    guideBox.className = 'menu-guide-box';
+    const guideTitle = document.createElement('strong');
+    guideTitle.textContent = t('menuGuideTitle', this.locale);
+    const guideCounters = document.createElement('span');
+    guideCounters.textContent = t('menuGuideCounters', this.locale);
+    const guideHotkeys = document.createElement('span');
+    guideHotkeys.textContent = t('menuGuideHotkeys', this.locale);
+    guideBox.append(guideTitle, guideCounters, guideHotkeys);
+    extrasRow.appendChild(guideBox);
+
+    const audioRow = document.createElement('div');
+    audioRow.className = 'menu-audio-row';
+    const muteBtn = document.createElement('button');
+    muteBtn.type = 'button';
+    muteBtn.className = 'menu-seg-btn';
+    muteBtn.textContent = `${this.muted ? '🔇' : '🔊'} ${t('menuVolumeLabel', this.locale)}`;
+    muteBtn.addEventListener('click', () => {
+      this.callbacks.onToggleMute?.();
+    });
+    const volSlider = document.createElement('input');
+    volSlider.type = 'range';
+    volSlider.min = '0';
+    volSlider.max = '100';
+    volSlider.value = String(Math.round((this.muted ? 0 : this.volume) * 100));
+    volSlider.className = 'menu-volume-slider';
+    volSlider.ariaLabel = t('menuVolumeLabel', this.locale);
+    volSlider.addEventListener('input', () => {
+      this.callbacks.onVolumeChange?.(Number(volSlider.value) / 100);
+    });
+    audioRow.append(muteBtn, volSlider);
+    extrasRow.appendChild(audioRow);
+    card.appendChild(extrasRow);
+
     // Footer actions
     const footer = document.createElement('div');
     footer.className = 'menu-footer';
+
+    const benchBtn = document.createElement('button');
+    benchBtn.type = 'button';
+    benchBtn.id = 'menu-benchmark-btn';
+    benchBtn.className = 'menu-benchmark-btn';
+    benchBtn.textContent = t('menuBenchmarkBtn', this.locale);
+    benchBtn.title = t('menuBenchmarkHint', this.locale);
+    benchBtn.addEventListener('click', () => {
+      this.hasActiveMatch = true;
+      this.close();
+      this.callbacks.onStartBenchmark200();
+    });
+    footer.appendChild(benchBtn);
 
     if (this.hasActiveMatch) {
       const resumeBtn = document.createElement('button');

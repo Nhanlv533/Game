@@ -33,6 +33,21 @@ export interface GameNotification {
   readonly code: NotificationCode;
 }
 
+export type CoreSoundEventKind =
+  | 'build_place'
+  | 'build_complete'
+  | 'train_complete'
+  | 'melee_hit'
+  | 'arrow_shot'
+  | 'under_attack'
+  | 'age_up';
+
+export interface CoreSoundEvent {
+  readonly kind: CoreSoundEventKind;
+  readonly playerId: PlayerId;
+  readonly pos?: GridPos;
+}
+
 export type MatchStatus = 'playing' | 'ended';
 export type MatchEndReason = 'town_center_destroyed' | 'surrender';
 

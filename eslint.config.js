@@ -36,8 +36,8 @@ export default tseslint.config(
               message: 'src/core and src/ai must stay pure TypeScript and MUST NOT import Phaser.',
             },
             {
-              group: ['../render*', '../ui*', '../input*'],
-              message: 'src/core and src/ai must not depend on render, ui, or input layers.',
+              group: ['../render*', '../ui*', '../input*', '../audio*'],
+              message: 'src/core and src/ai must not depend on render, ui, input, or audio layers.',
             },
           ],
         },
