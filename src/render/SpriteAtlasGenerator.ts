@@ -7,7 +7,7 @@ import {
   type PlayerColorId,
 } from '../data/match';
 import type { ResourceSourceKind } from '../data/resources';
-import type { UnitType } from '../data/units';
+import { VILLAGER_ROLES, type UnitType, type VillagerRole } from '../data/units';
 import type { WildlifeKind } from '../data/wildlife';
 
 const UNIT_TYPES: readonly UnitType[] = ['villager', 'infantry', 'archer', 'cavalry'];
@@ -33,6 +33,8 @@ const RESOURCE_KINDS: readonly ResourceSourceKind[] = [
   'carcass_lion',
 ];
 
+const portraitDataUrlCache = new Map<string, string>();
+
 export interface SpriteAnchorMeta {
   readonly originX: number;
   readonly originY: number;
@@ -41,9 +43,52 @@ export interface SpriteAnchorMeta {
 export function getUnitSpriteKey(
   type: UnitType,
   colorId: PlayerColorId,
-  frame: 0 | 1
+  frame: 0 | 1,
+  villagerRole: VillagerRole = 'none'
 ): string {
+  if (type === 'villager') {
+    return `spr-unit-villager-${villagerRole}-${colorId}-${frame}`;
+  }
   return `spr-unit-${type}-${colorId}-${frame}`;
+}
+
+export function getUnitPortraitDataUrl(
+  type: UnitType,
+  colorId: PlayerColorId,
+  villagerRole: VillagerRole = 'none'
+): string {
+  const key = `${type}|${colorId}|${type === 'villager' ? villagerRole : ''}`;
+  const cached = portraitDataUrlCache.get(key);
+  if (cached) return cached;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 52;
+  canvas.height = 52;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  // Classic dark framed portrait backdrop
+  const grad = ctx.createRadialGradient(26, 22, 4, 26, 26, 30);
+  grad.addColorStop(0, '#243447');
+  grad.addColorStop(1, '#0c131c');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 52, 52);
+
+  ctx.save();
+  if (type === 'cavalry') {
+    ctx.translate(26, 44);
+    ctx.scale(0.86, 0.86);
+    drawUnitSprite(ctx, type, PLAYER_COLORS[colorId], 0, 0, 0, villagerRole);
+  } else {
+    ctx.translate(26, 45);
+    ctx.scale(1.12, 1.12);
+    drawUnitSprite(ctx, type, PLAYER_COLORS[colorId], 0, 0, 0, villagerRole);
+  }
+  ctx.restore();
+
+  const url = canvas.toDataURL();
+  portraitDataUrlCache.set(key, url);
+  return url;
 }
 
 export function getWildlifeSpriteKey(kind: WildlifeKind, frame: 0 | 1): string {
@@ -234,22 +279,25 @@ export function ensureStage8SpriteTextures(scene: Phaser.Scene): void {
     return;
   }
 
-  // 1. Units (4 types x 6 faction colors x 2 walk frames)
+  // 1. Units (8 villager roles + 3 military types x 6 faction colors x 2 walk frames)
   for (const colorId of PLAYER_COLOR_ORDER) {
     const palette = PLAYER_COLORS[colorId];
     for (const unitType of UNIT_TYPES) {
-      for (const frame of [0, 1] as const) {
-        const key = getUnitSpriteKey(unitType, colorId, frame);
-        if (scene.textures.exists(key)) continue;
-        const isCav = unitType === 'cavalry';
-        const w = isCav ? 64 : 48;
-        const h = isCav ? 60 : 56;
-        const tex = scene.textures.createCanvas(key, w, h);
-        if (!tex) continue;
-        const ctx = tex.getContext();
-        ctx.clearRect(0, 0, w, h);
-        drawUnitSprite(ctx, unitType, palette, frame, w * 0.5, isCav ? 50 : 47);
-        tex.refresh();
+      const roles: readonly VillagerRole[] = unitType === 'villager' ? VILLAGER_ROLES : ['none'];
+      for (const role of roles) {
+        for (const frame of [0, 1] as const) {
+          const key = getUnitSpriteKey(unitType, colorId, frame, role);
+          if (scene.textures.exists(key)) continue;
+          const isCav = unitType === 'cavalry';
+          const w = isCav ? 64 : 52;
+          const h = isCav ? 60 : 56;
+          const tex = scene.textures.createCanvas(key, w, h);
+          if (!tex) continue;
+          const ctx = tex.getContext();
+          ctx.clearRect(0, 0, w, h);
+          drawUnitSprite(ctx, unitType, palette, frame, w * 0.5, isCav ? 50 : 47, role);
+          tex.refresh();
+        }
       }
     }
   }
@@ -344,7 +392,8 @@ function drawUnitSprite(
   palette: (typeof PLAYER_COLORS)[PlayerColorId],
   frame: 0 | 1,
   cx: number,
-  footY: number
+  footY: number,
+  villagerRole: VillagerRole = 'none'
 ): void {
   const fill = hexToCss(palette.fill);
   const dark = hexToCss(palette.dark);
@@ -499,6 +548,15 @@ function drawUnitSprite(
     ctx.fillStyle = '#5d4037';
     ctx.fillRect(cx - 5.5, ty + 7, 11, 2.2);
 
+    // Relaxed left arm
+    ctx.strokeStyle = '#d9a982';
+    ctx.lineWidth = 2.1;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx - 5.5, ty + 3);
+    ctx.lineTo(cx - 7.5, ty + 8.5);
+    ctx.stroke();
+
     // Head
     ctx.fillStyle = '#f3caa2';
     ctx.beginPath();
@@ -508,30 +566,200 @@ function drawUnitSprite(
     ctx.lineWidth = 0.8;
     ctx.stroke();
 
-    // Conical woven straw hat (classic farmer silhouette)
-    ctx.fillStyle = '#e5c16c';
-    ctx.strokeStyle = '#8d6e35';
-    ctx.lineWidth = 1.1;
-    ctx.beginPath();
-    ctx.moveTo(cx, ty - 12);
-    ctx.lineTo(cx + 8, ty - 6);
-    ctx.lineTo(cx - 8, ty - 6);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
+    // Headwear by role
+    if (villagerRole === 'farmer' || villagerRole === 'forager' || villagerRole === 'fisher') {
+      // Conical woven straw hat (nón lá)
+      ctx.fillStyle = '#e5c16c';
+      ctx.strokeStyle = '#8d6e35';
+      ctx.lineWidth = 1.1;
+      ctx.beginPath();
+      ctx.moveTo(cx, ty - 12.5);
+      ctx.lineTo(cx + 8.5, ty - 6);
+      ctx.lineTo(cx - 8.5, ty - 6);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    } else if (villagerRole === 'lumberjack') {
+      // Wrapped cloth headscarf tied around head (quấn khăn lên đầu)
+      ctx.fillStyle = '#ece6d8';
+      ctx.strokeStyle = '#8c7f6a';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(cx, ty - 5.8, 4.9, Math.PI * 0.92, Math.PI * 0.08);
+      ctx.lineTo(cx + 5.2, ty - 5.4);
+      ctx.lineTo(cx - 5.2, ty - 5.4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Tied scarf knot & trailing cloth tails on back-left
+      ctx.fillStyle = '#d8d0be';
+      ctx.beginPath();
+      ctx.arc(cx - 5.4, ty - 6.2, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ece6d8';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(cx - 5.8, ty - 5.8);
+      ctx.lineTo(cx - 9, ty - 2.5);
+      ctx.stroke();
+    } else if (villagerRole === 'miner') {
+      // Hair + dark slate miner headband (quấn băng trán tối màu)
+      ctx.fillStyle = '#3e2723';
+      ctx.beginPath();
+      ctx.arc(cx, ty - 5.6, 4.5, Math.PI * 1.05, Math.PI * -0.05);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#263238';
+      ctx.fillRect(cx - 4.8, ty - 7.4, 9.6, 2.5);
+      ctx.strokeStyle = '#455a64';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(cx - 4.8, ty - 6.2);
+      ctx.lineTo(cx - 7.8, ty - 4.4);
+      ctx.stroke();
+    } else if (villagerRole === 'hunter') {
+      // Hair + warm leather hunter headband
+      ctx.fillStyle = '#3e2723';
+      ctx.beginPath();
+      ctx.arc(cx, ty - 5.6, 4.5, Math.PI * 1.05, Math.PI * -0.05);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#8d5524';
+      ctx.fillRect(cx - 4.7, ty - 7.2, 9.4, 2.1);
+    } else {
+      // Bare head with neat dark brown hair (none & builder)
+      ctx.fillStyle = '#3e2723';
+      ctx.beginPath();
+      ctx.arc(cx, ty - 5.6, 4.6, Math.PI * 1.02, Math.PI * -0.02);
+      ctx.closePath();
+      ctx.fill();
+    }
 
-    // Pickaxe/tool on right hand
-    ctx.strokeStyle = '#795548';
+    // Tool in right hand by role
+    if (villagerRole === 'none' || villagerRole === 'forager') {
+      // Empty right arm (tay không)
+      ctx.strokeStyle = '#d9a982';
+      ctx.lineWidth = 2.1;
+      ctx.beginPath();
+      ctx.moveTo(cx + 5.5, ty + 3);
+      ctx.lineTo(cx + 7.5, ty + 8.5);
+      ctx.stroke();
+      return;
+    }
+
+    if (villagerRole === 'farmer') {
+      // Hoe (cuốc): wooden shaft + angled flat iron blade pointing down
+      ctx.strokeStyle = '#795548';
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      ctx.moveTo(cx + 5, ty + 8);
+      ctx.lineTo(cx + 13, ty - 6);
+      ctx.stroke();
+      ctx.fillStyle = '#90a4ae';
+      ctx.strokeStyle = '#37474f';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(cx + 12, ty - 6.5);
+      ctx.lineTo(cx + 17.5, ty - 3.5);
+      ctx.lineTo(cx + 15.8, ty + 0.5);
+      ctx.lineTo(cx + 11.2, ty - 3);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      return;
+    }
+
+    if (villagerRole === 'lumberjack') {
+      // Woodcutter axe (rìu): wooden handle + curved silver axe blade
+      ctx.strokeStyle = '#795548';
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      ctx.moveTo(cx + 5, ty + 8);
+      ctx.lineTo(cx + 12.5, ty - 6);
+      ctx.stroke();
+      ctx.fillStyle = '#cfd8dc';
+      ctx.strokeStyle = '#37474f';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx + 11, ty - 5);
+      ctx.quadraticCurveTo(cx + 18, ty - 8, cx + 17, ty - 1);
+      ctx.lineTo(cx + 11, ty - 2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      return;
+    }
+
+    if (villagerRole === 'miner') {
+      // Pickaxe (cuốc chim): handle + curved double-pointed steel pick head
+      ctx.strokeStyle = '#6d4c41';
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      ctx.moveTo(cx + 5, ty + 8);
+      ctx.lineTo(cx + 12, ty - 6);
+      ctx.stroke();
+      ctx.strokeStyle = '#b0bec5';
+      ctx.lineWidth = 2.3;
+      ctx.beginPath();
+      ctx.moveTo(cx + 7.2, ty - 6.5);
+      ctx.quadraticCurveTo(cx + 12.5, ty - 9, cx + 17.5, ty - 2.5);
+      ctx.stroke();
+      return;
+    }
+
+    if (villagerRole === 'builder') {
+      // Wooden/iron mallet hammer (búa gỗ)
+      ctx.strokeStyle = '#795548';
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      ctx.moveTo(cx + 5, ty + 7);
+      ctx.lineTo(cx + 12, ty - 4);
+      ctx.stroke();
+      ctx.fillStyle = '#8d6e63';
+      ctx.strokeStyle = '#3e2723';
+      ctx.lineWidth = 1;
+      ctx.save();
+      ctx.translate(cx + 12.5, ty - 4.5);
+      ctx.rotate(0.55);
+      ctx.fillRect(-4.5, -2.6, 9, 5.2);
+      ctx.strokeRect(-4.5, -2.6, 9, 5.2);
+      ctx.restore();
+      return;
+    }
+
+    if (villagerRole === 'fisher') {
+      // Long curved bamboo fishing rod + dangling fishing line (cần câu)
+      ctx.strokeStyle = '#a1884f';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(cx + 5, ty + 7);
+      ctx.quadraticCurveTo(cx + 13, ty - 4, cx + 21, ty - 11);
+      ctx.stroke();
+      ctx.strokeStyle = 'rgba(220, 240, 255, 0.85)';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(cx + 21, ty - 11);
+      ctx.lineTo(cx + 21, ty + 6);
+      ctx.stroke();
+      return;
+    }
+
+    // Hunter: slender hunting spear (giáo săn)
+    ctx.strokeStyle = '#6d4c41';
     ctx.lineWidth = 1.8;
     ctx.beginPath();
-    ctx.moveTo(cx + 5, ty + 7);
-    ctx.lineTo(cx + 12, ty - 5);
+    ctx.moveTo(cx + 5, footY - 2);
+    ctx.lineTo(cx + 13, ty - 13);
     ctx.stroke();
-    ctx.strokeStyle = '#b0bec5';
-    ctx.lineWidth = 2.2;
+    ctx.fillStyle = '#d7dfe3';
+    ctx.strokeStyle = '#455a64';
+    ctx.lineWidth = 0.9;
     ctx.beginPath();
-    ctx.moveTo(cx + 9, ty - 7);
-    ctx.lineTo(cx + 15, ty - 3);
+    ctx.moveTo(cx + 15, ty - 17);
+    ctx.lineTo(cx + 15.5, ty - 10.5);
+    ctx.lineTo(cx + 10.5, ty - 12);
+    ctx.closePath();
+    ctx.fill();
     ctx.stroke();
     return;
   }
@@ -991,24 +1219,39 @@ function drawBuildingSprite(
     ctx.closePath();
     ctx.fillStyle = '#6e4f2c';
     ctx.fill();
+
+    // Clip crop furrows strictly inside the 2x2 isometric soil diamond
+    ctx.save();
+    ctx.clip();
+    const diamondPoint = (u: number, v: number): { x: number; y: number } => ({
+      x: cx + (u - v) * hw,
+      y: cy + (u + v - 1) * hh,
+    });
+    const rowCount = 7;
+    for (let i = 0; i < rowCount; i += 1) {
+      const v = 0.14 + (i / (rowCount - 1)) * 0.72;
+      const start = diamondPoint(0.11, v);
+      const end = diamondPoint(0.89, v);
+      ctx.strokeStyle = i % 2 === 0 ? '#c9a236' : '#85a638';
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(start.x, start.y);
+      ctx.lineTo(end.x, end.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Crisp outer border
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - hh);
+    ctx.lineTo(cx + hw, cy);
+    ctx.lineTo(cx, cy + hh);
+    ctx.lineTo(cx - hw, cy);
+    ctx.closePath();
     ctx.strokeStyle = '#47311a';
     ctx.lineWidth = 1.5;
     ctx.stroke();
-
-    // Furrows with golden-green crops
-    for (let i = -3; i <= 3; i += 1) {
-      const t = i / 4.2;
-      const sx = cx - hw * 0.72 + t * hw * 0.45;
-      const sy = cy - t * hh * 0.45;
-      const ex = cx + t * hw * 0.45;
-      const ey = cy + hh * 0.72 - t * hh * 0.45;
-      ctx.strokeStyle = i % 2 === 0 ? '#c9a236' : '#85a638';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.lineTo(ex, ey);
-      ctx.stroke();
-    }
 
     // Small wooden corner posts
     const posts = [

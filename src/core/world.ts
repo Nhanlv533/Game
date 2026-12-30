@@ -69,7 +69,7 @@ import type {
   PlayerId,
   TilePos,
 } from './types';
-import { createUnit, type Unit, type UnitState } from './unit';
+import { createUnit, type Unit, type UnitState, type VillagerRole } from './unit';
 import {
   carcassKindForWildlife,
   createWildlife,
@@ -86,6 +86,24 @@ type WalkingUnitState =
   | 'moving_to_farm'
   | 'attacking'
   | 'attack_moving';
+
+function roleForResourceSource(sourceKind: ResourceSourceKind): VillagerRole {
+  switch (sourceKind) {
+    case 'tree':
+      return 'lumberjack';
+    case 'gold':
+    case 'stone':
+      return 'miner';
+    case 'berry':
+      return 'forager';
+    case 'fish':
+      return 'fisher';
+    case 'carcass_chicken':
+    case 'carcass_duck':
+    case 'carcass_lion':
+      return 'hunter';
+  }
+}
 
 function clampFloat(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
@@ -1443,6 +1461,9 @@ export class GameWorld {
       unit.state = 'attacking';
       unit.targetWildlifeId = animal.id;
       unit.huntingWildlife = unit.type === 'villager';
+      if (unit.type === 'villager') {
+        unit.villagerRole = 'hunter';
+      }
       unit.isExplicitTarget = true;
       unit.chaseRepathTicks = 0;
       if (!this.isWildlifeInWeaponRange(unit, animal)) {
@@ -1782,7 +1803,8 @@ export class GameWorld {
               w.attackCooldown = w.attackIntervalSec;
               w.attackFlashTicks = COMBAT_CONFIG.attackFlashTicks;
               w.attackFlashTarget = { x: target.x, y: target.y };
-              this.applyDamageToUnit(target, w.attack, { x: w.x, y: w.y });
+              const lionDmg = Math.max(1, w.attack - target.armor);
+              this.applyDamageToUnit(target, lionDmg, { x: w.x, y: w.y });
 
               // Villager self-defense against attacking Lion (fights back unless player ordered move away)
               if (
@@ -2087,7 +2109,12 @@ export class GameWorld {
             } else {
               unit.attackFlashTicks = COMBAT_CONFIG.attackFlashTicks;
               unit.attackFlashTarget = { x: targetUnit.x, y: targetUnit.y };
-              const dmg = computeUnitDamage(unit.attack, unit.type, targetUnit.type);
+              const dmg = computeUnitDamage(
+                unit.attack,
+                unit.type,
+                targetUnit.type,
+                targetUnit.armor
+              );
               this.applyDamageToUnit(targetUnit, dmg, { x: unit.x, y: unit.y });
               this.emitSoundEvent('melee_hit', unit.playerId, { x: targetUnit.x, y: targetUnit.y });
             }
@@ -2294,8 +2321,8 @@ export class GameWorld {
       if (hitUnit) {
         const dmg =
           p.attackerUnitType !== null
-            ? computeUnitDamage(p.baseDamage, p.attackerUnitType, hitUnit.type)
-            : p.baseDamage;
+            ? computeUnitDamage(p.baseDamage, p.attackerUnitType, hitUnit.type, hitUnit.armor)
+            : Math.max(1, p.baseDamage - hitUnit.armor);
         this.applyDamageToUnit(hitUnit, dmg, { x: p.originX, y: p.originY });
         this.projectiles.splice(i, 1);
         continue;
@@ -2564,6 +2591,7 @@ export class GameWorld {
 
     for (const unit of villagers) {
       this.clearWorkIntent(unit);
+      unit.villagerRole = roleForResourceSource(node.sourceKind);
       unit.targetResourceId = node.id;
       unit.lastResourceType = node.type;
       unit.lastResourcePos = nodeCenter;
@@ -2801,6 +2829,7 @@ export class GameWorld {
 
   private assignFarmWork(unit: Unit, farm: Building): void {
     this.clearWorkIntent(unit);
+    unit.villagerRole = 'farmer';
     unit.targetBuildingId = farm.id;
     farm.assignedFarmerId = unit.id;
     unit.resumeGatherAfterDropoff = true;
@@ -3061,6 +3090,9 @@ export class GameWorld {
     targetState: 'moving_to_build' | 'moving_to_repair',
     claimedTiles?: ReadonlySet<number>
   ): TilePos | null {
+    if (unit.type === 'villager') {
+      unit.villagerRole = 'builder';
+    }
     const workState: UnitState = targetState === 'moving_to_build' ? 'building' : 'repairing';
 
     if (
@@ -3428,6 +3460,9 @@ export class GameWorld {
     node: ResourceNode,
     claimedTiles?: ReadonlySet<number>
   ): TilePos | null {
+    if (unit.type === 'villager') {
+      unit.villagerRole = roleForResourceSource(node.sourceKind);
+    }
     // Already within harvesting reach of the node
     if (
       distanceToResourceAABB(unit.x, unit.y, node) <=

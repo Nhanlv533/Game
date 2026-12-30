@@ -2,6 +2,27 @@ import type { PlayerId } from '../core/types';
 
 export type UnitType = 'villager' | 'infantry' | 'archer' | 'cavalry';
 
+export type VillagerRole =
+  | 'none'
+  | 'farmer'
+  | 'lumberjack'
+  | 'miner'
+  | 'builder'
+  | 'forager'
+  | 'fisher'
+  | 'hunter';
+
+export const VILLAGER_ROLES: readonly VillagerRole[] = [
+  'none',
+  'farmer',
+  'lumberjack',
+  'miner',
+  'builder',
+  'forager',
+  'fisher',
+  'hunter',
+];
+
 export interface ResourceCost {
   readonly wood: number;
   readonly food: number;
@@ -16,6 +37,7 @@ export interface UnitStats {
   readonly trainTimeSec: number;
   readonly maxHp: number;
   readonly attack: number;
+  readonly armor: number;
   readonly range: number;
   /** Seconds between consecutive attacks. */
   readonly attackIntervalSec: number;
@@ -38,6 +60,7 @@ export const UNIT_STATS: Record<UnitType, UnitStats> = {
     trainTimeSec: 20,
     maxHp: 40,
     attack: 3,
+    armor: 0,
     range: 1,
     attackIntervalSec: 1.5,
     isRanged: false,
@@ -52,6 +75,7 @@ export const UNIT_STATS: Record<UnitType, UnitStats> = {
     trainTimeSec: 22,
     maxHp: 70,
     attack: 8,
+    armor: 1,
     range: 1,
     attackIntervalSec: 1.2,
     isRanged: false,
@@ -66,6 +90,7 @@ export const UNIT_STATS: Record<UnitType, UnitStats> = {
     trainTimeSec: 24,
     maxHp: 40,
     attack: 6,
+    armor: 0,
     range: 5,
     attackIntervalSec: 1.4,
     isRanged: true,
@@ -80,6 +105,7 @@ export const UNIT_STATS: Record<UnitType, UnitStats> = {
     trainTimeSec: 28,
     maxHp: 110,
     attack: 10,
+    armor: 2,
     range: 1,
     attackIntervalSec: 1.35,
     isRanged: false,

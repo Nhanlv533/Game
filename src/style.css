@@ -1345,4 +1345,114 @@ body,
   background: rgba(26, 86, 78, 0.92);
 }
 
+/* Classic AoE-style Unit Info Card inside CommandPanel */
+.unit-info-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(244, 208, 63, 0.34);
+  background: rgba(11, 18, 28, 0.85);
+}
+
+.unit-info-card-enemy {
+  border-color: rgba(255, 107, 107, 0.45);
+}
+
+.unit-portrait-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  flex-shrink: 0;
+  width: 54px;
+}
+
+.unit-portrait-img {
+  width: 48px;
+  height: 48px;
+  border-radius: 6px;
+  border: 1.5px solid rgba(212, 172, 13, 0.6);
+  background: #0d1520;
+  display: block;
+}
+
+.unit-portrait-hp-track {
+  width: 50px;
+  height: 5px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.14);
+  overflow: hidden;
+}
+
+.unit-portrait-hp-text {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  color: #55efc4;
+  line-height: 1.1;
+}
+
+.unit-portrait-hp-text-enemy {
+  color: #ff8a8a;
+}
+
+.unit-info-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.unit-info-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.unit-info-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f7dc6f;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.unit-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.unit-stat-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(28, 42, 58, 0.9);
+  color: #e6eef5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.unit-carry-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #d6e2ec;
+}
+
+.unit-carry-row[data-empty='true'] {
+  color: #8ea1b2;
+}
+
+
 

@@ -49,7 +49,7 @@ export type {
   TilePos,
 } from './types';
 export { createUnit } from './unit';
-export type { Unit, UnitState } from './unit';
+export type { Unit, UnitState, VillagerRole } from './unit';
 export {
   carcassKindForWildlife,
   createWildlife,

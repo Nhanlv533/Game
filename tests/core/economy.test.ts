@@ -412,4 +412,79 @@ describe('Stage 3 Economy: resources, gathering, dropoff, depletion, and conserv
     assertConservation(world, initialTotal, true);
     assertNoUnitOverlap(world);
   });
+
+  it('tracks all 8 persistent villagerRole outfits/tools across jobs and preserves the last role when idle or moving', () => {
+    const map = buildOpenMap(28, 28, (set) => {
+      set(18, 12, 'water');
+    });
+    const world = new GameWorld(map, 42);
+    world.addBuilding(0, 'town_center', 5, 10, true);
+    const tree = world.addResourceNode('wood', 10, 10, 100, 'tree')!;
+    const gold = world.addResourceNode('gold', 12, 10, 600, 'gold')!;
+    const stone = world.addResourceNode('stone', 14, 10, 500, 'stone')!;
+    const berry = world.addResourceNode('food', 16, 10, 150, 'berry')!;
+    const fish = world.addResourceNode('food', 18, 12, 220, 'fish')!;
+    const animal = world.spawnWildlife('chicken', 11.5, 15.5);
+    const farm = world.addBuilding(0, 'farm', 10, 18, true);
+    const villager = world.spawnUnit(0, 'villager', 9.5, 11.5);
+
+    // Newly spawned villager starts with empty hands ('none')
+    expect(villager.villagerRole).toBe('none');
+
+    // Wood -> lumberjack
+    world.enqueueCommand({ type: 'gather', playerId: 0, unitIds: [villager.id], resourceId: tree.id });
+    world.step(DT_SEC);
+    expect(villager.villagerRole).toBe('lumberjack');
+
+    // Move & Stop -> keeps last role ('lumberjack') AoE-style
+    world.enqueueCommand({ type: 'move', playerId: 0, unitIds: [villager.id], target: { x: 9.5, y: 12.5 } });
+    world.step(DT_SEC);
+    expect(villager.villagerRole).toBe('lumberjack');
+    world.enqueueCommand({ type: 'stop', playerId: 0, unitIds: [villager.id] });
+    world.step(DT_SEC);
+    expect(villager.state).toBe('idle');
+    expect(villager.villagerRole).toBe('lumberjack');
+
+    // Gold & Stone -> miner
+    world.enqueueCommand({ type: 'gather', playerId: 0, unitIds: [villager.id], resourceId: gold.id });
+    world.step(DT_SEC);
+    expect(villager.villagerRole).toBe('miner');
+    world.enqueueCommand({ type: 'gather', playerId: 0, unitIds: [villager.id], resourceId: stone.id });
+    world.step(DT_SEC);
+    expect(villager.villagerRole).toBe('miner');
+
+    // Berry -> forager
+    world.enqueueCommand({ type: 'gather', playerId: 0, unitIds: [villager.id], resourceId: berry.id });
+    world.step(DT_SEC);
+    expect(villager.villagerRole).toBe('forager');
+
+    // Fish -> fisher
+    world.enqueueCommand({ type: 'gather', playerId: 0, unitIds: [villager.id], resourceId: fish.id });
+    world.step(DT_SEC);
+    expect(villager.villagerRole).toBe('fisher');
+
+    // Hunt -> hunter
+    world.enqueueCommand({ type: 'hunt', playerId: 0, unitIds: [villager.id], wildlifeId: animal.id });
+    world.step(DT_SEC);
+    expect(villager.villagerRole).toBe('hunter');
+
+    // Build -> builder
+    world.enqueueCommand({
+      type: 'build',
+      playerId: 0,
+      unitIds: [villager.id],
+      buildingType: 'house',
+      tile: { tx: 10, ty: 14 },
+    });
+    world.step(DT_SEC);
+    expect(villager.villagerRole).toBe('builder');
+
+    // Farm -> farmer (persists after stopping too)
+    world.enqueueCommand({ type: 'workFarm', playerId: 0, unitIds: [villager.id], buildingId: farm.id });
+    world.step(DT_SEC);
+    expect(villager.villagerRole).toBe('farmer');
+    world.enqueueCommand({ type: 'stop', playerId: 0, unitIds: [villager.id] });
+    world.step(DT_SEC);
+    expect(villager.villagerRole).toBe('farmer');
+  });
 });

@@ -1,6 +1,8 @@
 import type { ResourceType } from '../data/resources';
-import { UNIT_STATS, type UnitType } from '../data/units';
+import { UNIT_STATS, type UnitType, type VillagerRole } from '../data/units';
 import type { GridPos, PlayerId } from './types';
+
+export type { VillagerRole };
 
 export type UnitState =
   | 'idle'
@@ -31,6 +33,7 @@ export interface Unit {
   hp: number;
   maxHp: number;
   attack: number;
+  armor: number;
   readonly range: number;
   state: UnitState;
   path: GridPos[];
@@ -49,6 +52,8 @@ export interface Unit {
   targetDropoffId: number | null;
   resumeGatherAfterDropoff: boolean;
   waitPollTicks: number;
+  /** Persistent villager outfit/tool role remembered across idle/move until reassigned. */
+  villagerRole: VillagerRole;
   // Stage 4 construction, repair, and farming state
   targetBuildingId: number | null;
   queuedBuildIds: number[];
@@ -90,6 +95,7 @@ export function createUnit(
     hp: stats.maxHp,
     maxHp: stats.maxHp,
     attack: stats.attack,
+    armor: stats.armor,
     range: stats.range,
     state: 'idle',
     path: [],
@@ -107,6 +113,7 @@ export function createUnit(
     targetDropoffId: null,
     resumeGatherAfterDropoff: false,
     waitPollTicks: 0,
+    villagerRole: 'none',
     targetBuildingId: null,
     queuedBuildIds: [],
     targetUnitId: null,

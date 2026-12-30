@@ -1,10 +1,18 @@
+import type { Unit } from '../core';
 import { AGE_2_CONFIG } from '../data/ages';
 import { BUILDING_CONFIG, BUILD_MENU_ORDER, BUILDING_STATS, type BuildingType } from '../data/buildings';
 import { TOWER_COMBAT_STATS } from '../data/combat';
 import { DEFAULT_LOCALE, t, type Locale, type TranslationKey } from '../data/i18n';
-import { RESOURCE_TYPES, type ResourcePool, type ResourceType } from '../data/resources';
+import type { PlayerColorId } from '../data/match';
+import {
+  RESOURCE_STATS,
+  RESOURCE_TYPES,
+  type ResourcePool,
+  type ResourceType,
+} from '../data/resources';
 import { UNIT_STATS, type ResourceCost, type UnitType } from '../data/units';
 import type { CommandPanelSyncState } from '../render/MapScene';
+import { getUnitPortraitDataUrl } from '../render/SpriteAtlasGenerator';
 
 export interface CommandPanelCallbacks {
   readonly onStartBuild: (buildingType: BuildingType) => void;
@@ -59,7 +67,7 @@ export class CommandPanel {
   private state: CommandPanelSyncState | null = null;
   private lastStructureKey = '';
 
-  // Live-patched element refs so ticking HP/progress never destroys clickable buttons
+  // Live-patched element refs so ticking HP/progress/cargo never destroys clickable buttons
   private hpEl: HTMLElement | null = null;
   private buildStatusEl: HTMLElement | null = null;
   private ageStatusEl: HTMLElement | null = null;
@@ -67,6 +75,11 @@ export class CommandPanel {
   private farmFoodEl: HTMLElement | null = null;
   private resRemainingEl: HTMLElement | null = null;
   private resBadgeEl: HTMLElement | null = null;
+  private unitPortraitImg: HTMLImageElement | null = null;
+  private unitNameEl: HTMLElement | null = null;
+  private unitCarryRowEl: HTMLElement | null = null;
+  private unitCarryDotEl: HTMLElement | null = null;
+  private unitCarryTextEl: HTMLElement | null = null;
 
   constructor(callbacks: CommandPanelCallbacks) {
     this.rootEl = document.getElementById('command-panel');
@@ -90,13 +103,15 @@ export class CommandPanel {
       const affordBits = BUILD_MENU_ORDER.map((type) =>
         canAfford(st.resources, BUILDING_STATS[type].cost) ? '1' : '0'
       ).join('');
-      return `villager|${this.locale}|${st.playerAge}|${st.placementBuildingType ?? ''}|${st.attackMoveMode ? 1 : 0}|${affordBits}`;
+      const singleFlag = st.selectedUnits.length === 1 ? '1' : `m${st.selectedUnits.length}`;
+      const allVillagers = st.selectedUnits.every((u) => u.type === 'villager') ? 1 : 0;
+      return `villager|${this.locale}|${singleFlag}|${allVillagers}|${st.playerColorId}|${st.playerAge}|${st.placementBuildingType ?? ''}|${st.attackMoveMode ? 1 : 0}|${affordBits}`;
     }
 
     if (st.selectedUnits.length > 0) {
       const firstType = st.selectedUnits[0]!.type;
       const sameType = st.selectedUnits.every((u) => u.type === firstType);
-      return `combat|${this.locale}|${st.selectedUnits.length}|${firstType}|${sameType ? 1 : 0}|${st.attackMoveMode ? 1 : 0}`;
+      return `combat|${this.locale}|${st.playerColorId}|${st.playerAge}|${st.selectedUnits.length}|${firstType}|${sameType ? 1 : 0}|${st.attackMoveMode ? 1 : 0}`;
     }
 
     const b = st.selectedBuilding;
@@ -114,7 +129,7 @@ export class CommandPanel {
 
     const enemy = st.inspectedEnemyUnit;
     if (enemy) {
-      return `enemyUnit|${this.locale}|${enemy.id}|${enemy.type}`;
+      return `enemyUnit|${this.locale}|${enemy.id}|${enemy.type}|${st.inspectedUnitColorId}`;
     }
 
     const animal = st.inspectedWildlife;
@@ -151,6 +166,11 @@ export class CommandPanel {
       this.farmFoodEl = null;
       this.resRemainingEl = null;
       this.resBadgeEl = null;
+      this.unitPortraitImg = null;
+      this.unitNameEl = null;
+      this.unitCarryRowEl = null;
+      this.unitCarryDotEl = null;
+      this.unitCarryTextEl = null;
 
       const hasVillager = st.selectedUnits.some((u) => u.type === 'villager');
       if (hasVillager) {
@@ -199,39 +219,14 @@ export class CommandPanel {
   }
 
   private patchLiveValues(st: CommandPanelSyncState): void {
-    if (st.selectedUnits.length > 0 && !st.selectedUnits.some((u) => u.type === 'villager')) {
-      if (st.selectedUnits.length === 1) {
-        const u = st.selectedUnits[0]!;
-        if (this.hpEl) {
-          this.hpEl.textContent = `HP ${Math.ceil(u.hp)}/${u.maxHp}`;
-        }
-        if (this.progressFillEl) {
-          const pct = Math.max(0, Math.min(100, (u.hp / u.maxHp) * 100));
-          this.progressFillEl.style.width = `${pct}%`;
-        }
-      } else {
-        const totalHp = st.selectedUnits.reduce((s, u) => s + Math.ceil(u.hp), 0);
-        const totalMax = st.selectedUnits.reduce((s, u) => s + u.maxHp, 0);
-        if (this.hpEl) {
-          this.hpEl.textContent = `HP ${totalHp}/${totalMax}`;
-        }
-        if (this.progressFillEl && totalMax > 0) {
-          const pct = Math.max(0, Math.min(100, (totalHp / totalMax) * 100));
-          this.progressFillEl.style.width = `${pct}%`;
-        }
-      }
+    if (st.selectedUnits.length > 0) {
+      this.patchUnitInfoCard(st.selectedUnits, st.playerColorId);
       return;
     }
 
     const enemy = st.inspectedEnemyUnit;
     if (enemy) {
-      if (this.hpEl) {
-        this.hpEl.textContent = `HP ${Math.ceil(enemy.hp)}/${enemy.maxHp}`;
-      }
-      if (this.progressFillEl) {
-        const pct = Math.max(0, Math.min(100, (enemy.hp / enemy.maxHp) * 100));
-        this.progressFillEl.style.width = `${pct}%`;
-      }
+      this.patchUnitInfoCard([enemy], st.inspectedUnitColorId);
       return;
     }
 
@@ -434,53 +429,199 @@ export class CommandPanel {
     root.appendChild(hint);
   }
 
-  private renderCombatUnitsPanel(root: HTMLElement, st: CommandPanelSyncState): void {
-    const units = st.selectedUnits;
+  private getUnitDisplayTitle(units: readonly Unit[]): string {
     const first = units[0]!;
+    if (units.length === 1) {
+      if (first.type === 'villager') {
+        return t(`role_${first.villagerRole}` as TranslationKey, this.locale);
+      }
+      return t(`unit_${first.type}` as TranslationKey, this.locale);
+    }
     const sameType = units.every((u) => u.type === first.type);
-    root.replaceChildren();
-
-    const header = document.createElement('div');
-    header.className = 'cmd-header';
-
-    const title = document.createElement('span');
-    title.className = 'cmd-title';
     if (sameType) {
       const label = t(`unit_${first.type}` as TranslationKey, this.locale);
-      title.textContent = units.length === 1 ? label : `${units.length} × ${label}`;
-    } else {
-      title.textContent = t('unitsCount', this.locale, { count: units.length });
+      return `${units.length} × ${label}`;
     }
-    header.appendChild(title);
+    return t('unitsCount', this.locale, { count: units.length });
+  }
 
-    const hpSpan = document.createElement('span');
-    hpSpan.className = 'cmd-hp';
+  private renderUnitInfoCard(
+    root: HTMLElement,
+    units: readonly Unit[],
+    colorId: PlayerColorId,
+    badgeKind: 'none' | 'ally' | 'enemy' = 'none'
+  ): void {
+    const lead = units.find((u) => u.type === 'villager') ?? units[0]!;
+    const isEnemy = badgeKind === 'enemy';
+    const hasVillager = units.some((u) => u.type === 'villager');
+
+    const card = document.createElement('div');
+    card.className = isEnemy ? 'unit-info-card unit-info-card-enemy' : 'unit-info-card';
+
+    // Left: framed portrait + HP bar + HP text underneath (classic AoE layout)
+    const portraitCol = document.createElement('div');
+    portraitCol.className = 'unit-portrait-col';
+
+    const img = document.createElement('img');
+    img.className = 'unit-portrait-img';
+    img.alt = this.getUnitDisplayTitle(units);
+    img.src = getUnitPortraitDataUrl(lead.type, colorId, lead.villagerRole);
+    this.unitPortraitImg = img;
+    portraitCol.appendChild(img);
+
+    const hpTrack = document.createElement('div');
+    hpTrack.className = 'unit-portrait-hp-track';
+    const hpFill = document.createElement('div');
+    hpFill.className = isEnemy
+      ? 'cmd-progress-fill cmd-progress-hp-enemy'
+      : 'cmd-progress-fill cmd-progress-hp';
+    this.progressFillEl = hpFill;
+    hpTrack.appendChild(hpFill);
+    portraitCol.appendChild(hpTrack);
+
+    const hpText = document.createElement('span');
+    hpText.className = isEnemy
+      ? 'unit-portrait-hp-text unit-portrait-hp-text-enemy'
+      : 'unit-portrait-hp-text';
+    this.hpEl = hpText;
+    portraitCol.appendChild(hpText);
+
+    card.appendChild(portraitCol);
+
+    // Right: Name/Role + ATK / ARM / RNG + Carried Resource (for villagers)
+    const body = document.createElement('div');
+    body.className = 'unit-info-body';
+
+    const nameRow = document.createElement('div');
+    nameRow.className = 'unit-info-name-row';
+    const nameEl = document.createElement('span');
+    nameEl.className = 'unit-info-name';
+    this.unitNameEl = nameEl;
+    nameRow.appendChild(nameEl);
+
+    if (badgeKind !== 'none') {
+      const badge = document.createElement('span');
+      badge.className = badgeKind === 'ally' ? 'cmd-ally-badge' : 'cmd-enemy-badge';
+      badge.textContent = t(badgeKind === 'ally' ? 'panelAllyTag' : 'panelEnemyTag', this.locale);
+      nameRow.appendChild(badge);
+    }
+    body.appendChild(nameRow);
+
+    const sameType = units.every((u) => u.type === lead.type);
+    if (sameType || units.length === 1) {
+      const statsRow = document.createElement('div');
+      statsRow.className = 'unit-stats-row';
+
+      const atkPill = document.createElement('span');
+      atkPill.className = 'unit-stat-pill';
+      atkPill.title = t('statAttack', this.locale);
+      atkPill.textContent = `⚔ ${lead.attack}`;
+      statsRow.appendChild(atkPill);
+
+      const armPill = document.createElement('span');
+      armPill.className = 'unit-stat-pill';
+      armPill.title = t('statArmor', this.locale);
+      armPill.textContent = `🛡 ${lead.armor}`;
+      statsRow.appendChild(armPill);
+
+      if (lead.type !== 'villager') {
+        const rngPill = document.createElement('span');
+        rngPill.className = 'unit-stat-pill';
+        rngPill.title = t('statRange', this.locale);
+        rngPill.textContent = `🎯 ${lead.range}`;
+        statsRow.appendChild(rngPill);
+      }
+
+      body.appendChild(statsRow);
+    }
+
+    if (hasVillager) {
+      const carryRow = document.createElement('div');
+      carryRow.className = 'unit-carry-row';
+      carryRow.id = 'cmd-unit-carry';
+      const dot = document.createElement('span');
+      dot.className = 'res-dot';
+      const text = document.createElement('span');
+      carryRow.append(dot, text);
+      this.unitCarryRowEl = carryRow;
+      this.unitCarryDotEl = dot;
+      this.unitCarryTextEl = text;
+      body.appendChild(carryRow);
+    }
+
+    card.appendChild(body);
+    root.appendChild(card);
+
+    this.patchUnitInfoCard(units, colorId);
+  }
+
+  private patchUnitInfoCard(units: readonly Unit[], colorId: PlayerColorId): void {
+    const lead = units.find((u) => u.type === 'villager') ?? units[0]!;
     const totalHp = units.reduce((s, u) => s + Math.ceil(u.hp), 0);
     const totalMax = units.reduce((s, u) => s + u.maxHp, 0);
-    hpSpan.textContent = `HP ${totalHp}/${totalMax}`;
-    this.hpEl = hpSpan;
-    header.appendChild(hpSpan);
 
-    root.appendChild(header);
-
-    const barWrap = document.createElement('div');
-    barWrap.className = 'cmd-progress-track';
-    const barFill = document.createElement('div');
-    barFill.className = 'cmd-progress-fill cmd-progress-hp';
-    barFill.style.width = `${totalMax > 0 ? Math.max(0, Math.min(100, (totalHp / totalMax) * 100)) : 0}%`;
-    this.progressFillEl = barFill;
-    barWrap.appendChild(barFill);
-    root.appendChild(barWrap);
-
-    if (sameType) {
-      const statsEl = document.createElement('div');
-      statsEl.className = 'cmd-subtext';
-      statsEl.textContent = t('panelStatsLine', this.locale, {
-        attack: first.attack,
-        range: first.range,
-      });
-      root.appendChild(statsEl);
+    if (this.unitPortraitImg) {
+      const nextSrc = getUnitPortraitDataUrl(lead.type, colorId, lead.villagerRole);
+      if (this.unitPortraitImg.src !== nextSrc) {
+        this.unitPortraitImg.src = nextSrc;
+      }
     }
+    if (this.unitNameEl) {
+      this.unitNameEl.textContent = this.getUnitDisplayTitle(units);
+    }
+    if (this.hpEl) {
+      this.hpEl.textContent = `${totalHp}/${totalMax}`;
+    }
+    if (this.progressFillEl && totalMax > 0) {
+      const pct = Math.max(0, Math.min(100, (totalHp / totalMax) * 100));
+      this.progressFillEl.style.width = `${pct}%`;
+    }
+
+    if (this.unitCarryRowEl && this.unitCarryDotEl && this.unitCarryTextEl) {
+      if (units.length === 1 && lead.type === 'villager') {
+        if (lead.carryType !== null && lead.carryAmount > 0) {
+          const cap = RESOURCE_STATS[lead.carryType].carryCapacity;
+          const resLabel = t(`resource_${lead.carryType}` as TranslationKey, this.locale);
+          this.unitCarryRowEl.dataset.empty = 'false';
+          this.unitCarryDotEl.className = `res-dot res-dot-${lead.carryType}`;
+          this.unitCarryDotEl.style.display = 'inline-block';
+          this.unitCarryTextEl.textContent = t('statCarryItem', this.locale, {
+            type: resLabel,
+            amount: lead.carryAmount,
+            cap,
+          });
+        } else {
+          this.unitCarryRowEl.dataset.empty = 'true';
+          this.unitCarryDotEl.style.display = 'none';
+          this.unitCarryTextEl.textContent = t('statCarryEmpty', this.locale);
+        }
+      } else {
+        const villagers = units.filter((u) => u.type === 'villager');
+        const totalCarry = villagers.reduce((sum, u) => sum + u.carryAmount, 0);
+        if (totalCarry > 0) {
+          const firstCarrier = villagers.find((u) => u.carryType !== null && u.carryAmount > 0);
+          this.unitCarryRowEl.dataset.empty = 'false';
+          if (firstCarrier?.carryType) {
+            this.unitCarryDotEl.className = `res-dot res-dot-${firstCarrier.carryType}`;
+            this.unitCarryDotEl.style.display = 'inline-block';
+          } else {
+            this.unitCarryDotEl.style.display = 'none';
+          }
+          this.unitCarryTextEl.textContent = t('statCarryTotal', this.locale, {
+            amount: totalCarry,
+          });
+        } else {
+          this.unitCarryRowEl.dataset.empty = 'true';
+          this.unitCarryDotEl.style.display = 'none';
+          this.unitCarryTextEl.textContent = t('statCarryEmpty', this.locale);
+        }
+      }
+    }
+  }
+
+  private renderCombatUnitsPanel(root: HTMLElement, st: CommandPanelSyncState): void {
+    root.replaceChildren();
+    this.renderUnitInfoCard(root, st.selectedUnits, st.playerColorId, 'none');
 
     if (st.attackMoveMode) {
       const bannerRow = document.createElement('div');
@@ -501,56 +642,20 @@ export class CommandPanel {
 
   private renderEnemyUnitPanel(root: HTMLElement, st: CommandPanelSyncState): void {
     const other = st.inspectedEnemyUnit!;
-    const isAlly = st.inspectedUnitIsAlly;
     root.replaceChildren();
-
-    const header = document.createElement('div');
-    header.className = 'cmd-header';
-
-    const titleWrap = document.createElement('div');
-    titleWrap.className = 'cmd-title-row';
-
-    const title = document.createElement('span');
-    title.className = 'cmd-title';
-    title.textContent = t(`unit_${other.type}` as TranslationKey, this.locale);
-    titleWrap.appendChild(title);
-
-    const badge = document.createElement('span');
-    badge.className = isAlly ? 'cmd-ally-badge' : 'cmd-enemy-badge';
-    badge.textContent = t(isAlly ? 'panelAllyTag' : 'panelEnemyTag', this.locale);
-    titleWrap.appendChild(badge);
-    header.appendChild(titleWrap);
-
-    const hpSpan = document.createElement('span');
-    hpSpan.className = isAlly ? 'cmd-hp' : 'cmd-hp cmd-hp-enemy';
-    hpSpan.textContent = `HP ${Math.ceil(other.hp)}/${other.maxHp}`;
-    this.hpEl = hpSpan;
-    header.appendChild(hpSpan);
-
-    root.appendChild(header);
-
-    const barWrap = document.createElement('div');
-    barWrap.className = 'cmd-progress-track';
-    const barFill = document.createElement('div');
-    barFill.className = isAlly
-      ? 'cmd-progress-fill cmd-progress-hp'
-      : 'cmd-progress-fill cmd-progress-hp-enemy';
-    barFill.style.width = `${Math.max(0, Math.min(100, (other.hp / other.maxHp) * 100))}%`;
-    this.progressFillEl = barFill;
-    barWrap.appendChild(barFill);
-    root.appendChild(barWrap);
-
-    const statsEl = document.createElement('div');
-    statsEl.className = 'cmd-subtext';
-    statsEl.textContent = t('panelStatsLine', this.locale, {
-      attack: other.attack,
-      range: other.range,
-    });
-    root.appendChild(statsEl);
+    this.renderUnitInfoCard(
+      root,
+      [other],
+      st.inspectedUnitColorId,
+      st.inspectedUnitIsAlly ? 'ally' : 'enemy'
+    );
   }
 
   private renderVillagerBuildMenu(root: HTMLElement, st: CommandPanelSyncState): void {
     root.replaceChildren();
+
+    // Classic AoE-style unit info header (portrait, HP bar, role, ATK, ARM, live cargo)
+    this.renderUnitInfoCard(root, st.selectedUnits, st.playerColorId, 'none');
 
     const header = document.createElement('div');
     header.className = 'cmd-header';

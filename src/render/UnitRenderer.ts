@@ -176,7 +176,7 @@ export class UnitRenderer {
         }
         const flipX = this.facingLeftByUnitId.get(unit.id) ?? false;
 
-        const key = getUnitSpriteKey(unit.type, colorId, frame);
+        const key = getUnitSpriteKey(unit.type, colorId, frame, unit.villagerRole);
         const origin = getUnitSpriteOrigin(unit.type);
         if (sprite.texture.key !== key) {
           sprite.setTexture(key);

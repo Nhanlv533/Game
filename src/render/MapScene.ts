@@ -22,7 +22,7 @@ import {
   SIMULATION_CONFIG,
   TERRAIN_VISUAL_CONFIG,
 } from '../data/config';
-import type { MatchConfig } from '../data/match';
+import type { MatchConfig, PlayerColorId } from '../data/match';
 import type { ResourcePool, ResourceSourceKind, ResourceType } from '../data/resources';
 import type { UnitType } from '../data/units';
 import {
@@ -54,11 +54,13 @@ export interface HoverTileInfo {
 
 export interface CommandPanelSyncState {
   readonly selectedUnits: readonly Unit[];
+  readonly playerColorId: PlayerColorId;
   readonly selectedBuilding: Building | null;
   readonly selectedBuildingIsAlly: boolean;
   readonly selectedResource: ResourceNode | null;
   readonly inspectedEnemyUnit: Unit | null;
   readonly inspectedUnitIsAlly: boolean;
+  readonly inspectedUnitColorId: PlayerColorId;
   readonly inspectedWildlife: Wildlife | null;
   readonly placementBuildingType: BuildingType | null;
   readonly attackMoveMode: boolean;
@@ -1282,13 +1284,15 @@ export class MapScene extends Phaser.Scene {
       ? `${selectedResource.id}:${selectedResource.remaining}`
       : 'none';
     const enemyKey = inspectedEnemyUnit
-      ? `${inspectedEnemyUnit.id}:${Math.ceil(inspectedEnemyUnit.hp)}`
+      ? `${inspectedEnemyUnit.id}:${Math.ceil(inspectedEnemyUnit.hp)}:${inspectedEnemyUnit.villagerRole}:${inspectedEnemyUnit.carryType ?? ''}:${inspectedEnemyUnit.carryAmount}`
       : 'none';
     const wildKey = inspectedWildlife
       ? `${inspectedWildlife.id}:${Math.ceil(inspectedWildlife.hp)}`
       : 'none';
     const uHpSum = selectedUnits.reduce((sum, u) => sum + Math.ceil(u.hp), 0);
-    const uKey = `${selectedUnits.length}:${selectedUnits[0]?.type ?? ''}:${selectedUnits.some((u) => u.type === 'villager') ? 1 : 0}:${uHpSum}`;
+    const uCarrySum = selectedUnits.reduce((sum, u) => sum + u.carryAmount, 0);
+    const firstU = selectedUnits[0];
+    const uKey = `${selectedUnits.length}:${firstU?.id ?? 0}:${firstU?.type ?? ''}:${firstU?.villagerRole ?? ''}:${firstU?.carryType ?? ''}:${selectedUnits.some((u) => u.type === 'villager') ? 1 : 0}:${uHpSum}:${uCarrySum}`;
     const rKey = `${resources.wood}|${resources.food}|${resources.gold}|${resources.stone}|${playerAge}|${isAdvancingAge ? 1 : 0}|${population.used}/${population.cap}|${placementBuildingType ?? ''}|${attackMoveMode ? 1 : 0}`;
     const fullKey = `${uKey}|${bKey}|${resKey}|${enemyKey}|${wildKey}|${rKey}`;
 
@@ -1299,6 +1303,7 @@ export class MapScene extends Phaser.Scene {
       }
       this.callbacks.onCommandPanelSync({
         selectedUnits,
+        playerColorId: this.world.getPlayerColorId(0),
         selectedBuilding,
         selectedBuildingIsAlly: selectedBuilding
           ? this.world.areAllies(0, selectedBuilding.playerId)
@@ -1308,6 +1313,9 @@ export class MapScene extends Phaser.Scene {
         inspectedUnitIsAlly: inspectedEnemyUnit
           ? this.world.areAllies(0, inspectedEnemyUnit.playerId)
           : false,
+        inspectedUnitColorId: inspectedEnemyUnit
+          ? this.world.getPlayerColorId(inspectedEnemyUnit.playerId)
+          : 'red',
         inspectedWildlife,
         placementBuildingType,
         attackMoveMode,

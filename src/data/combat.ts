@@ -1,4 +1,4 @@
-import type { UnitType } from './units';
+import { UNIT_STATS, type UnitType } from './units';
 
 /**
  * Counter multiplier matrix (x1.5 damage):
@@ -20,9 +20,11 @@ export function getCounterMultiplier(attacker: UnitType, defender: UnitType): nu
 export function computeUnitDamage(
   baseAttack: number,
   attackerType: UnitType,
-  defenderType: UnitType
+  defenderType: UnitType,
+  defenderArmor: number = UNIT_STATS[defenderType].armor
 ): number {
-  return Math.round(baseAttack * getCounterMultiplier(attackerType, defenderType));
+  const raw = Math.round(baseAttack * getCounterMultiplier(attackerType, defenderType));
+  return Math.max(1, raw - defenderArmor);
 }
 
 export const COMBAT_CONFIG = {

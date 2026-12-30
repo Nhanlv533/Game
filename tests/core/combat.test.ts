@@ -48,42 +48,62 @@ describe('Stage 5: Combat, Counter Triangle, Projectiles, Watchtowers & Victory/
     expect(getCounterMultiplier('villager', 'cavalry')).toBe(1);
 
     expect(computeUnitDamage(UNIT_STATS.infantry.attack, 'infantry', 'cavalry')).toBe(
-      UNIT_STATS.infantry.attack * 1.5
+      UNIT_STATS.infantry.attack * 1.5 - UNIT_STATS.cavalry.armor
     );
     expect(computeUnitDamage(UNIT_STATS.cavalry.attack, 'cavalry', 'archer')).toBe(
-      UNIT_STATS.cavalry.attack * 1.5
+      UNIT_STATS.cavalry.attack * 1.5 - UNIT_STATS.archer.armor
     );
     expect(computeUnitDamage(UNIT_STATS.archer.attack, 'archer', 'infantry')).toBe(
-      UNIT_STATS.archer.attack * 1.5
+      UNIT_STATS.archer.attack * 1.5 - UNIT_STATS.infantry.armor
     );
 
-    // Live hit check: Infantry hits Cavalry for 12 damage (110 -> 98)
+    // Live hit check: Infantry hits Cavalry for 10 damage (8 * 1.5 - 2 armor = 10 -> 110 -> 100)
     const world1 = createOpenWorld(20);
     const inf = world1.spawnUnit(0, 'infantry', 10, 10);
     const cav = world1.spawnUnit(1, 'cavalry', 10.9, 10);
     world1.enqueueCommand({ type: 'attack', playerId: 0, unitIds: [inf.id], targetUnitId: cav.id });
     world1.step(DT);
-    expect(cav.hp).toBe(UNIT_STATS.cavalry.maxHp - UNIT_STATS.infantry.attack * 1.5);
+    expect(cav.hp).toBe(
+      UNIT_STATS.cavalry.maxHp - computeUnitDamage(UNIT_STATS.infantry.attack, 'infantry', 'cavalry')
+    );
 
-    // Live hit check: Cavalry hits Archer for 15 damage (40 -> 25)
+    // Live hit check: Cavalry hits Archer for 15 damage (10 * 1.5 - 0 armor = 15 -> 40 -> 25)
     const world2 = createOpenWorld(20);
     const cav2 = world2.spawnUnit(0, 'cavalry', 10, 10);
     const arc2 = world2.spawnUnit(1, 'archer', 10.9, 10);
     world2.enqueueCommand({ type: 'attack', playerId: 0, unitIds: [cav2.id], targetUnitId: arc2.id });
     world2.step(DT);
-    expect(arc2.hp).toBe(UNIT_STATS.archer.maxHp - UNIT_STATS.cavalry.attack * 1.5);
+    expect(arc2.hp).toBe(
+      UNIT_STATS.archer.maxHp - computeUnitDamage(UNIT_STATS.cavalry.attack, 'cavalry', 'archer')
+    );
 
-    // Live arrow hit check: Archer fires straight arrow at stationary Infantry -> 9 damage (70 -> 61)
+    // Live arrow hit check: Archer fires straight arrow at Infantry -> 8 damage (6 * 1.5 - 1 armor = 8 -> 70 -> 62)
     const world3 = createOpenWorld(24);
     const arc3 = world3.spawnUnit(0, 'archer', 8, 10);
     const inf3 = world3.spawnUnit(1, 'infantry', 12, 10);
     world3.enqueueCommand({ type: 'attack', playerId: 0, unitIds: [arc3.id], targetUnitId: inf3.id });
     world3.step(DT); // Fires arrow
     expect(world3.getProjectiles().length).toBe(1);
-    // Keep enemy frozen by stopping it repeatedly only isn't needed — let's check arrow hits before enemy arrives
-    // Distance is 4.0 tiles, arrow speed is 8.5 tiles/s -> arrives in ~0.47s (infantry moves ~0.5 tiles toward it -> arrives in ~0.41s)
     stepSeconds(world3, 0.5);
-    expect(inf3.hp).toBe(UNIT_STATS.infantry.maxHp - UNIT_STATS.archer.attack * 1.5);
+    expect(inf3.hp).toBe(
+      UNIT_STATS.infantry.maxHp - computeUnitDamage(UNIT_STATS.archer.attack, 'archer', 'infantry')
+    );
+  });
+
+  it('reduces incoming unit and tower damage by defender armor with a minimum of 1 damage', () => {
+    // Villager (3 ATK) vs Cavalry (2 ARM) -> 1 damage; explicit high armor clamps to 1
+    expect(computeUnitDamage(UNIT_STATS.villager.attack, 'villager', 'cavalry')).toBe(1);
+    expect(computeUnitDamage(1, 'villager', 'cavalry', 99)).toBe(1);
+
+    // Watchtower (10 ATK) arrow vs Cavalry (2 ARM) -> 8 damage on single arrow hit
+    const world = createOpenWorld(24);
+    world.addBuilding(0, 'tower', 8, 8, true); // center (9, 9)
+    const cav = world.spawnUnit(1, 'cavalry', 12, 9);
+    // Let tower fire 1 arrow (interval is 1.5s, arrow reaches dist 3 in ~0.32s)
+    stepSeconds(world, 0.6);
+    expect(cav.hp).toBe(
+      UNIT_STATS.cavalry.maxHp - Math.max(1, TOWER_COMBAT_STATS.attack - UNIT_STATS.cavalry.armor)
+    );
   });
 
   it('uses physical straight-line projectiles that fast cavalry can dodge and never damage allies', () => {

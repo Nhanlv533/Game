@@ -72,6 +72,7 @@ describe('Stage 8 — 200-Unit Simulation Benchmark, Sound Events & Balance Audi
     for (const ut of unitTypes) {
       expect(UNIT_STATS[ut].maxHp).toBeGreaterThan(0);
       expect(UNIT_STATS[ut].speed).toBeGreaterThan(0);
+      expect(UNIT_STATS[ut].armor).toBeGreaterThanOrEqual(0);
       expect(UNIT_SIGHT_RANGE[ut]).toBeGreaterThanOrEqual(4);
     }
 
@@ -90,11 +91,11 @@ describe('Stage 8 — 200-Unit Simulation Benchmark, Sound Events & Balance Audi
       expect(BUILDING_SIGHT_RANGE[bt]).toBeGreaterThanOrEqual(4);
     }
 
-    // Counter triangle x1.5: infantry > cavalry > archer > infantry
+    // Counter triangle x1.5 minus defender armor: infantry(8) > cavalry(arm 2)=10, cavalry(10) > archer(arm 0)=15, archer(6) > infantry(arm 1)=8
     expect(COUNTER_MULTIPLIER).toBe(1.5);
-    expect(computeUnitDamage(8, 'infantry', 'cavalry')).toBe(12);
+    expect(computeUnitDamage(8, 'infantry', 'cavalry')).toBe(10);
     expect(computeUnitDamage(10, 'cavalry', 'archer')).toBe(15);
-    expect(computeUnitDamage(6, 'archer', 'infantry')).toBe(9);
+    expect(computeUnitDamage(6, 'archer', 'infantry')).toBe(8);
 
     // Age 2 balance (500 Food, 0 Gold, 60s)
     expect(AGE_2_CONFIG.cost.food).toBe(500);

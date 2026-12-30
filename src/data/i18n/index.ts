@@ -160,6 +160,20 @@ const vi = {
   menuGuideCounters: 'Khắc chế (×1.5): Bộ binh > Kỵ binh > Cung thủ > Bộ binh',
   menuGuideHotkeys: 'Phím: . Dân rảnh • P Tạm dừng • A Attack-Move • Q/W/E/R Xây • Ctrl+1..9 Nhóm • H Về nhà • F3 FPS',
   fpsLabel: 'FPS: {fps} • {units} quân',
+  role_none: 'Dân',
+  role_farmer: 'Nông dân',
+  role_lumberjack: 'Thợ chặt gỗ',
+  role_miner: 'Thợ mỏ',
+  role_builder: 'Thợ xây',
+  role_forager: 'Người hái quả',
+  role_fisher: 'Ngư dân',
+  role_hunter: 'Thợ săn',
+  statAttack: 'Công',
+  statArmor: 'Giáp',
+  statRange: 'Tầm',
+  statCarryEmpty: 'Tay không',
+  statCarryItem: '{type}: {amount}/{cap}',
+  statCarryTotal: 'Đang mang: {amount}',
 } as const;
 
 export type TranslationKey = keyof typeof vi;
@@ -321,6 +335,20 @@ const en: Record<TranslationKey, string> = {
   menuGuideCounters: 'Counters (×1.5): Infantry > Cavalry > Archer > Infantry',
   menuGuideHotkeys: 'Keys: . Idle villager • P Pause • A Attack-Move • Q/W/E/R Build • Ctrl+1..9 Groups • H Home • F3 FPS',
   fpsLabel: 'FPS: {fps} • {units} units',
+  role_none: 'Villager',
+  role_farmer: 'Farmer',
+  role_lumberjack: 'Lumberjack',
+  role_miner: 'Miner',
+  role_builder: 'Builder',
+  role_forager: 'Forager',
+  role_fisher: 'Fisherman',
+  role_hunter: 'Hunter',
+  statAttack: 'ATK',
+  statArmor: 'ARM',
+  statRange: 'RNG',
+  statCarryEmpty: 'Empty-handed',
+  statCarryItem: '{type}: {amount}/{cap}',
+  statCarryTotal: 'Carrying: {amount}',
 };
 
 export const TRANSLATIONS: Record<Locale, Record<TranslationKey, string>> = {

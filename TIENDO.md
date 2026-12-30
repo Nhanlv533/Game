@@ -11,7 +11,7 @@
 | 5 | Hoàn thành | Chiến đấu, khắc chế ×1.5, tên vật lý né được, tự động đánh/Attack-Move (A), Tháp canh, soi địch, Thắng/Thua & Đầu hàng |
 | 6 | Hoàn thành | AI không gian lận tự trinh sát đánh sau phút 5, Lên Đời 2 (core & UI), hệ sinh thái (thêm quả, Cá ven bờ, Gà/Vịt, Sư tử) |
 | 7 | Hoàn thành | Sương mù 3 trạng thái (3 chế độ Menu), Minimap hình thoi góc dưới-phải, phím `.` chọn dân rảnh, tạm dừng chặt `P` (người dùng đã chơi thử live đạt) |
-| 8 | Hoàn thành *(chờ đo FPS live trên trình duyệt)* | Sprite isometric gốc (`CanvasTexture` + GPU pooling), Web Audio `SoundEngine`, tối ưu `FogRenderer`, Menu (âm thanh, bảng khắc chế/phím tắt, nút Test 200 quân), tách chunk Vite & deploy GitHub Pages (78/78 test pass) |
+| 8 | Hoàn thành *(chờ đo FPS live trên trình duyệt)* | Sprite isometric gốc (gồm 8 nghề Dân lưu bền & Ruộng căn chuẩn), Web Audio `SoundEngine`, giáp thực + thẻ thông tin quân kiểu AoE, tối ưu `FogRenderer`, Menu (âm thanh, bảng khắc chế/phím tắt, nút Test 200 quân), tách chunk Vite & deploy GitHub Pages (80/80 test pass) |
 
 ## Nhật ký chi tiết
 
@@ -172,10 +172,12 @@
     - Bổ sung bảng tóm tắt **Khắc chế (×1.5) & Phím tắt nhanh**, thanh chỉnh âm lượng và nút **Test 200 quân (FPS)** ngay trong Menu.
     - Unit & benchmark tests (`tests/core/perf.test.ts` — 3 bộ test): mô phỏng 200 quân (100 vs 100) giao tranh 160 tick trong `1490ms` (~`9.3ms/tick`, dưới 19% tải thời gian thực ở 20 tick/giây), kiểm tra lọc âm thanh qua Sương mù, và kiểm tra toàn vẹn chỉ số cân bằng `src/data`.
   - **Tự kiểm tra tự động:** `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (**17 file, 78/78 test pass**), `npm run build` (pass, tách chunk sạch).
+- **Bổ sung hoàn thiện sau GĐ 8 — Căn chỉnh Ruộng, 8 ngoại hình nghề Dân, Giáp thực & Thẻ thông tin quân kiểu AoE (2026-12-30):**
+  - **Sửa Ruộng 2×2 bị lệch (`src/render/SpriteAtlasGenerator.ts`):** vẽ 7 luống cây theo toạ độ tham số hình thoi isometric `(u, v)` có `ctx.clip()` gọn tuyệt đối trong khung đất 2×2, không còn tràn mép dưới-trái.
+  - **8 trang phục & công cụ nghề Dân lưu bền kiểu AoE (`src/data/units.ts`, `src/core/unit.ts`, `src/core/world.ts`, `src/render/SpriteAtlasGenerator.ts`, `src/render/UnitRenderer.ts`):** dân mới sinh tay không đầu trần (`none`), tự đổi trang phục & dụng cụ theo việc được giao và **giữ nguyên nghề gần nhất ngay cả khi đi lại hoặc đứng rảnh**: Làm ruộng (`farmer` — nón lá + cuốc), Chặt gỗ (`lumberjack` — quấn khăn lên đầu + rìu), Đào vàng/đá (`miner` — băng trán tối + cuốc chim), Xây/sửa nhà (`builder` — đầu trần + búa gỗ), Hái quả (`forager` — nón lá + tay không), Câu cá (`fisher` — nón lá + cần câu), Đi săn (`hunter` — băng da + giáo săn).
+  - **Giáp thực cho quân (`src/data/units.ts`, `src/data/combat.ts`, `src/core/world.ts`):** thêm `armor` vào `UNIT_STATS` (`Dân: 0`, `Bộ binh: 1`, `Cung thủ: 0`, `Kỵ binh: 2`), trừ giáp thật vào sát thương cận chiến, mũi tên, tháp canh và sư tử với sàn tối thiểu `1` sát thương (`max(1, round(attack × counter) - armor)`).
+  - **Thẻ thông tin quân kiểu AoE trong `#command-panel` (`src/ui/CommandPanel.ts`, `src/render/MapScene.ts`, `src/style.css`, `src/data/i18n/index.ts`):** hiển thị chân dung sprite 52×52 đúng màu cờ & nghề dân (`getUnitPortraitDataUrl`), thanh máu xanh/đỏ + chữ `HP` ngay dưới chân dung, tên nghề/đơn vị, chỉ số `⚔ Công`, `🛡 Giáp`, `🎯 Tầm` và dòng **Tài nguyên đang cầm** cập nhật trực tiếp theo thời gian thực (`Gỗ: 7/10`, `Tay không`, hoặc tổng tài nguyên khi chọn nhiều dân) mà không phá nút xây nhà.
+  - **Tự kiểm tra tự động sau chỉnh sửa:** `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (**17 file, 80/80 test pass**, bổ sung test giáp thực ở `tests/core/combat.test.ts` và test 8 nghề dân lưu bền ở `tests/core/economy.test.ts`), `npm run build` (pass).
 - **Chưa kiểm tra / Ghi chú minh bạch:**
-  - Chưa chạy kiểm thử trình duyệt tự động bằng browser subagent do quota model `flash` đã chạm giới hạn trước đó. Cần mở trực tiếp trên trình duyệt thực tế (`https://nhanlv533.github.io/Game/` và `https://nhanlv533.github.io/Game/?bench=200`) để nghe thử âm thanh, xem bộ sprite mới và kiểm chứng trực tiếp FPS ≥ 50 ở cảnh 200 quân.
-- **Việc tiếp theo:** Người dùng chơi thử bản hoàn chỉnh trên GitHub Pages (cả trận thường và `?bench=200`); nếu cần chỉnh cân bằng, âm lượng hay sửa chi tiết hình ảnh nào thì tinh chỉnh tiếp.
-
-
-
-
+  - Chưa chạy kiểm thử trình duyệt tự động bằng browser subagent do quota model `flash` đã chạm giới hạn trước đó. Cần mở trực tiếp trên trình duyệt thực tế (`https://nhanlv533.github.io/Game/` và `https://nhanlv533.github.io/Game/?bench=200`) để kiểm chứng trực quan luống Ruộng 2×2, 8 bộ trang phục dân, thẻ thông tin quân mới, âm thanh và FPS ≥ 50 ở cảnh 200 quân.
+- **Việc tiếp theo:** Người dùng chơi thử bản hoàn thiện trên GitHub Pages (cả trận thường và `?bench=200`); nếu cần chỉnh cân bằng, âm lượng hay sửa chi tiết hình ảnh nào thì tinh chỉnh tiếp.
