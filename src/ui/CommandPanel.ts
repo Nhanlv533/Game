@@ -1,4 +1,4 @@
-import type { Unit } from '../core';
+import type { Building, Unit } from '../core';
 import { AGE_2_CONFIG } from '../data/ages';
 import { BUILDING_CONFIG, BUILD_MENU_ORDER, BUILDING_STATS, type BuildingType } from '../data/buildings';
 import { TOWER_COMBAT_STATS } from '../data/combat';
@@ -12,7 +12,12 @@ import {
 } from '../data/resources';
 import { UNIT_STATS, type ResourceCost, type UnitType } from '../data/units';
 import type { CommandPanelSyncState } from '../render/MapScene';
-import { getUnitPortraitDataUrl } from '../render/SpriteAtlasGenerator';
+import {
+  getBuildingPortraitDataUrl,
+  getResourcePortraitDataUrl,
+  getUnitPortraitDataUrl,
+  getWildlifePortraitDataUrl,
+} from '../render/SpriteAtlasGenerator';
 
 export interface CommandPanelCallbacks {
   readonly onStartBuild: (buildingType: BuildingType) => void;
@@ -60,6 +65,29 @@ function formatCostText(cost: ResourceCost, locale: Locale): string {
   return parts.join(' • ');
 }
 
+interface PortraitCardOptions {
+  readonly imgSrc: string;
+  readonly imgAlt: string;
+  readonly title: string;
+  readonly barClass: string;
+  readonly barPct: number;
+  readonly valueText: string;
+  readonly valueDanger?: boolean;
+  readonly valueId?: string;
+  readonly dangerBorder?: boolean;
+  readonly badgeText?: string;
+  readonly badgeClass?: string;
+}
+
+interface PortraitCardRefs {
+  readonly box: HTMLElement;
+  readonly body: HTMLElement;
+  readonly img: HTMLImageElement;
+  readonly nameEl: HTMLElement;
+  readonly barFillEl: HTMLElement;
+  readonly valueEl: HTMLElement;
+}
+
 export class CommandPanel {
   private readonly rootEl: HTMLElement | null;
   private readonly callbacks: CommandPanelCallbacks;
@@ -69,12 +97,12 @@ export class CommandPanel {
 
   // Live-patched element refs so ticking HP/progress/cargo never destroys clickable buttons
   private hpEl: HTMLElement | null = null;
+  private hpFillEl: HTMLElement | null = null;
+  private actionProgressFillEl: HTMLElement | null = null;
   private buildStatusEl: HTMLElement | null = null;
   private ageStatusEl: HTMLElement | null = null;
-  private progressFillEl: HTMLElement | null = null;
   private farmFoodEl: HTMLElement | null = null;
   private resRemainingEl: HTMLElement | null = null;
-  private resBadgeEl: HTMLElement | null = null;
   private unitPortraitImg: HTMLImageElement | null = null;
   private unitNameEl: HTMLElement | null = null;
   private unitCarryRowEl: HTMLElement | null = null;
@@ -124,7 +152,7 @@ export class CommandPanel {
               .join('')
           : '';
       const ageAfford = b.playerId === 0 && canAfford(st.resources, AGE_2_CONFIG.cost) ? 1 : 0;
-      return `building|${this.locale}|${b.id}|${b.playerId}|${b.type}|${b.isComplete ? 1 : 0}|${b.trainQueue.join(',')}|${b.pausedByPopCap ? 1 : 0}|${b.ageResearchActive ? 1 : 0}|${st.playerAge}|${st.isAdvancingAge ? 1 : 0}|${ageAfford}|${trainAffordBits}`;
+      return `building|${this.locale}|${b.id}|${b.playerId}|${st.selectedBuildingColorId}|${b.type}|${b.isComplete ? 1 : 0}|${b.trainQueue.join(',')}|${b.pausedByPopCap ? 1 : 0}|${b.ageResearchActive ? 1 : 0}|${st.playerAge}|${st.isAdvancingAge ? 1 : 0}|${ageAfford}|${trainAffordBits}`;
     }
 
     const enemy = st.inspectedEnemyUnit;
@@ -160,12 +188,12 @@ export class CommandPanel {
     if (structureKey !== this.lastStructureKey) {
       this.lastStructureKey = structureKey;
       this.hpEl = null;
+      this.hpFillEl = null;
+      this.actionProgressFillEl = null;
       this.buildStatusEl = null;
       this.ageStatusEl = null;
-      this.progressFillEl = null;
       this.farmFoodEl = null;
       this.resRemainingEl = null;
-      this.resBadgeEl = null;
       this.unitPortraitImg = null;
       this.unitNameEl = null;
       this.unitCarryRowEl = null;
@@ -175,7 +203,7 @@ export class CommandPanel {
       const hasVillager = st.selectedUnits.some((u) => u.type === 'villager');
       if (hasVillager) {
         root.style.display = 'flex';
-        this.renderVillagerBuildMenu(root, st);
+        this.renderVillagerPanels(root, st);
         return;
       }
 
@@ -187,7 +215,7 @@ export class CommandPanel {
 
       if (st.selectedBuilding) {
         root.style.display = 'flex';
-        this.renderBuildingPanel(root, st);
+        this.renderBuildingPanels(root, st);
         return;
       }
 
@@ -214,7 +242,7 @@ export class CommandPanel {
       return;
     }
 
-    // Fast in-place patch for ticking HP/progress/farm/resource values without recreating buttons
+    // Fast in-place patch for ticking HP/progress/farm/resource/cargo values without recreating buttons
     this.patchLiveValues(st);
   }
 
@@ -233,19 +261,19 @@ export class CommandPanel {
     const animal = st.inspectedWildlife;
     if (animal) {
       if (this.hpEl) {
-        this.hpEl.textContent = `HP ${Math.ceil(animal.hp)}/${animal.maxHp}`;
+        this.hpEl.textContent = `${Math.ceil(animal.hp)}/${animal.maxHp}`;
       }
-      if (this.progressFillEl) {
+      if (this.hpFillEl) {
         const pct = Math.max(0, Math.min(100, (animal.hp / animal.maxHp) * 100));
-        this.progressFillEl.style.width = `${pct}%`;
+        this.hpFillEl.style.width = `${pct}%`;
       }
       return;
     }
 
     const node = st.selectedResource;
     if (node) {
-      if (this.resBadgeEl) {
-        this.resBadgeEl.textContent = `${node.remaining}/${node.initialAmount}`;
+      if (this.hpEl) {
+        this.hpEl.textContent = `${node.remaining}/${node.initialAmount}`;
       }
       if (this.resRemainingEl) {
         this.resRemainingEl.textContent = t('panelResourceRemaining', this.locale, {
@@ -253,9 +281,9 @@ export class CommandPanel {
           total: node.initialAmount,
         });
       }
-      if (this.progressFillEl) {
+      if (this.hpFillEl) {
         const pct = Math.max(0, Math.min(100, (node.remaining / node.initialAmount) * 100));
-        this.progressFillEl.style.width = `${pct}%`;
+        this.hpFillEl.style.width = `${pct}%`;
       }
       return;
     }
@@ -264,19 +292,11 @@ export class CommandPanel {
     if (!building) return;
 
     if (this.hpEl) {
-      this.hpEl.textContent = `HP ${Math.ceil(building.hp)}/${building.maxHp}`;
+      this.hpEl.textContent = `${Math.ceil(building.hp)}/${building.maxHp}`;
     }
-
-    if (building.playerId !== 0) {
-      if (!building.isComplete && this.buildStatusEl) {
-        const pct = Math.floor(building.buildProgress * 100);
-        this.buildStatusEl.textContent = t('panelUnderConstruction', this.locale, { pct });
-      }
-      if (this.progressFillEl) {
-        const pct = Math.max(0, Math.min(100, (building.hp / building.maxHp) * 100));
-        this.progressFillEl.style.width = `${pct}%`;
-      }
-      return;
+    if (this.hpFillEl) {
+      const hpPct = Math.max(0, Math.min(100, (building.hp / building.maxHp) * 100));
+      this.hpFillEl.style.width = `${hpPct}%`;
     }
 
     if (!building.isComplete) {
@@ -284,9 +304,13 @@ export class CommandPanel {
       if (this.buildStatusEl) {
         this.buildStatusEl.textContent = t('panelUnderConstruction', this.locale, { pct });
       }
-      if (this.progressFillEl) {
-        this.progressFillEl.style.width = `${Math.max(2, pct)}%`;
+      if (this.actionProgressFillEl) {
+        this.actionProgressFillEl.style.width = `${Math.max(2, pct)}%`;
       }
+      return;
+    }
+
+    if (building.playerId !== 0) {
       return;
     }
 
@@ -295,8 +319,8 @@ export class CommandPanel {
       if (this.ageStatusEl) {
         this.ageStatusEl.textContent = t('panelAdvancingAge', this.locale, { pct });
       }
-      if (this.progressFillEl) {
-        this.progressFillEl.style.width = `${Math.max(3, pct)}%`;
+      if (this.actionProgressFillEl) {
+        this.actionProgressFillEl.style.width = `${Math.max(3, pct)}%`;
       }
       return;
     }
@@ -306,127 +330,81 @@ export class CommandPanel {
       return;
     }
 
-    if (building.trainQueue.length > 0 && this.progressFillEl) {
+    if (building.trainQueue.length > 0 && this.actionProgressFillEl) {
       const pct = Math.floor(building.trainProgress * 100);
-      this.progressFillEl.style.width = `${Math.max(3, pct)}%`;
+      this.actionProgressFillEl.style.width = `${Math.max(3, pct)}%`;
     }
   }
 
-  private renderResourcePanel(root: HTMLElement, st: CommandPanelSyncState): void {
-    const node = st.selectedResource!;
-    root.replaceChildren();
+  private createPortraitInfoBox(opts: PortraitCardOptions): PortraitCardRefs {
+    const box = document.createElement('div');
+    box.className = opts.dangerBorder
+      ? 'cmd-box cmd-info-box cmd-info-box-enemy'
+      : 'cmd-box cmd-info-box';
 
-    const header = document.createElement('div');
-    header.className = 'cmd-header';
+    const card = document.createElement('div');
+    card.className = 'unit-info-card';
 
-    const titleWrap = document.createElement('div');
-    titleWrap.className = 'cmd-title-row';
+    // Left column: framed 48x48 sprite portrait + progress/HP bar + numbers underneath
+    const portraitCol = document.createElement('div');
+    portraitCol.className = 'unit-portrait-col';
 
-    const dot = document.createElement('span');
-    dot.className = `res-dot res-dot-${node.type}`;
-    titleWrap.appendChild(dot);
+    const img = document.createElement('img');
+    img.className = 'unit-portrait-img';
+    img.alt = opts.imgAlt;
+    img.src = opts.imgSrc;
+    portraitCol.appendChild(img);
 
-    const title = document.createElement('span');
-    title.className = 'cmd-title';
-    title.textContent = t(`source_${node.sourceKind}` as TranslationKey, this.locale);
-    titleWrap.appendChild(title);
-    header.appendChild(titleWrap);
+    const track = document.createElement('div');
+    track.className = 'unit-portrait-hp-track';
+    const fill = document.createElement('div');
+    fill.className = `cmd-progress-fill ${opts.barClass}`;
+    fill.style.width = `${Math.max(0, Math.min(100, opts.barPct))}%`;
+    track.appendChild(fill);
+    portraitCol.appendChild(track);
 
-    const badge = document.createElement('span');
-    badge.className = 'cmd-hp';
-    badge.id = 'cmd-resource-amount';
-    badge.textContent = `${node.remaining}/${node.initialAmount}`;
-    this.resBadgeEl = badge;
-    header.appendChild(badge);
+    const valueEl = document.createElement('span');
+    valueEl.className = opts.valueDanger
+      ? 'unit-portrait-hp-text unit-portrait-hp-text-enemy'
+      : 'unit-portrait-hp-text';
+    if (opts.valueId) {
+      valueEl.id = opts.valueId;
+    }
+    valueEl.textContent = opts.valueText;
+    portraitCol.appendChild(valueEl);
 
-    root.appendChild(header);
+    card.appendChild(portraitCol);
 
-    const status = document.createElement('div');
-    status.className = 'cmd-subtext';
-    status.textContent = t('panelResourceRemaining', this.locale, {
-      remaining: node.remaining,
-      total: node.initialAmount,
-    });
-    this.resRemainingEl = status;
-    root.appendChild(status);
+    // Right column: title + badge + entity details
+    const body = document.createElement('div');
+    body.className = 'unit-info-body';
 
-    const barWrap = document.createElement('div');
-    barWrap.className = 'cmd-progress-track';
-    const barFill = document.createElement('div');
-    barFill.className = `cmd-progress-fill cmd-progress-res-${node.type}`;
-    const pct = Math.max(0, Math.min(100, (node.remaining / node.initialAmount) * 100));
-    barFill.style.width = `${pct}%`;
-    this.progressFillEl = barFill;
-    barWrap.appendChild(barFill);
-    root.appendChild(barWrap);
+    const nameRow = document.createElement('div');
+    nameRow.className = 'unit-info-name-row';
 
-    const hint = document.createElement('div');
-    hint.className = 'cmd-rally-hint';
-    hint.textContent = `(${node.tx}, ${node.ty}) • ${t('panelResourceHint', this.locale)}`;
-    root.appendChild(hint);
-  }
+    const nameEl = document.createElement('span');
+    nameEl.className = 'unit-info-name';
+    nameEl.textContent = opts.title;
+    nameRow.appendChild(nameEl);
 
-  private renderWildlifePanel(root: HTMLElement, st: CommandPanelSyncState): void {
-    const animal = st.inspectedWildlife!;
-    root.replaceChildren();
-
-    const header = document.createElement('div');
-    header.className = 'cmd-header';
-
-    const titleWrap = document.createElement('div');
-    titleWrap.className = 'cmd-title-row';
-
-    const title = document.createElement('span');
-    title.className = 'cmd-title';
-    title.textContent = t(`wildlife_${animal.kind}` as TranslationKey, this.locale);
-    titleWrap.appendChild(title);
-
-    const badge = document.createElement('span');
-    badge.className = animal.aggressive ? 'cmd-predator-badge' : 'cmd-wildlife-badge';
-    badge.textContent = t(
-      animal.aggressive ? 'wildlifePredatorTag' : 'wildlifeNeutralTag',
-      this.locale
-    );
-    titleWrap.appendChild(badge);
-    header.appendChild(titleWrap);
-
-    const hpSpan = document.createElement('span');
-    hpSpan.className = animal.aggressive ? 'cmd-hp cmd-hp-enemy' : 'cmd-hp';
-    hpSpan.textContent = `HP ${Math.ceil(animal.hp)}/${animal.maxHp}`;
-    this.hpEl = hpSpan;
-    header.appendChild(hpSpan);
-
-    root.appendChild(header);
-
-    const barWrap = document.createElement('div');
-    barWrap.className = 'cmd-progress-track';
-    const barFill = document.createElement('div');
-    barFill.className = animal.aggressive
-      ? 'cmd-progress-fill cmd-progress-hp-enemy'
-      : 'cmd-progress-fill cmd-progress-hp';
-    barFill.style.width = `${Math.max(0, Math.min(100, (animal.hp / animal.maxHp) * 100))}%`;
-    this.progressFillEl = barFill;
-    barWrap.appendChild(barFill);
-    root.appendChild(barWrap);
-
-    if (animal.aggressive) {
-      const statsEl = document.createElement('div');
-      statsEl.className = 'cmd-subtext';
-      statsEl.textContent = t('panelStatsLine', this.locale, {
-        attack: animal.attack,
-        range: animal.range,
-      });
-      root.appendChild(statsEl);
+    if (opts.badgeText && opts.badgeClass) {
+      const badge = document.createElement('span');
+      badge.className = opts.badgeClass;
+      badge.textContent = opts.badgeText;
+      nameRow.appendChild(badge);
     }
 
-    const hint = document.createElement('div');
-    hint.className = 'cmd-rally-hint';
-    hint.textContent = t(
-      animal.aggressive ? 'panelWildlifePredatorHint' : 'panelWildlifeHuntHint',
-      this.locale,
-      { food: animal.foodYield }
-    );
-    root.appendChild(hint);
+    body.appendChild(nameRow);
+    card.appendChild(body);
+    box.appendChild(card);
+
+    return { box, body, img, nameEl, barFillEl: fill, valueEl };
+  }
+
+  private createActionBox(): HTMLElement {
+    const box = document.createElement('div');
+    box.className = 'cmd-box cmd-action-box';
+    return box;
   }
 
   private getUnitDisplayTitle(units: readonly Unit[]): string {
@@ -445,67 +423,43 @@ export class CommandPanel {
     return t('unitsCount', this.locale, { count: units.length });
   }
 
-  private renderUnitInfoCard(
-    root: HTMLElement,
+  private buildUnitInfoBox(
     units: readonly Unit[],
     colorId: PlayerColorId,
     badgeKind: 'none' | 'ally' | 'enemy' = 'none'
-  ): void {
+  ): HTMLElement {
     const lead = units.find((u) => u.type === 'villager') ?? units[0]!;
     const isEnemy = badgeKind === 'enemy';
     const hasVillager = units.some((u) => u.type === 'villager');
+    const totalHp = units.reduce((s, u) => s + Math.ceil(u.hp), 0);
+    const totalMax = units.reduce((s, u) => s + u.maxHp, 0);
+    const title = this.getUnitDisplayTitle(units);
 
-    const card = document.createElement('div');
-    card.className = isEnemy ? 'unit-info-card unit-info-card-enemy' : 'unit-info-card';
+    const refs = this.createPortraitInfoBox({
+      imgSrc: getUnitPortraitDataUrl(lead.type, colorId, lead.villagerRole),
+      imgAlt: title,
+      title,
+      barClass: isEnemy ? 'cmd-progress-hp-enemy' : 'cmd-progress-hp',
+      barPct: totalMax > 0 ? (totalHp / totalMax) * 100 : 100,
+      valueText: `${totalHp}/${totalMax}`,
+      valueDanger: isEnemy,
+      dangerBorder: isEnemy,
+      badgeText:
+        badgeKind === 'none'
+          ? undefined
+          : t(badgeKind === 'ally' ? 'panelAllyTag' : 'panelEnemyTag', this.locale),
+      badgeClass:
+        badgeKind === 'none'
+          ? undefined
+          : badgeKind === 'ally'
+            ? 'cmd-ally-badge'
+            : 'cmd-enemy-badge',
+    });
 
-    // Left: framed portrait + HP bar + HP text underneath (classic AoE layout)
-    const portraitCol = document.createElement('div');
-    portraitCol.className = 'unit-portrait-col';
-
-    const img = document.createElement('img');
-    img.className = 'unit-portrait-img';
-    img.alt = this.getUnitDisplayTitle(units);
-    img.src = getUnitPortraitDataUrl(lead.type, colorId, lead.villagerRole);
-    this.unitPortraitImg = img;
-    portraitCol.appendChild(img);
-
-    const hpTrack = document.createElement('div');
-    hpTrack.className = 'unit-portrait-hp-track';
-    const hpFill = document.createElement('div');
-    hpFill.className = isEnemy
-      ? 'cmd-progress-fill cmd-progress-hp-enemy'
-      : 'cmd-progress-fill cmd-progress-hp';
-    this.progressFillEl = hpFill;
-    hpTrack.appendChild(hpFill);
-    portraitCol.appendChild(hpTrack);
-
-    const hpText = document.createElement('span');
-    hpText.className = isEnemy
-      ? 'unit-portrait-hp-text unit-portrait-hp-text-enemy'
-      : 'unit-portrait-hp-text';
-    this.hpEl = hpText;
-    portraitCol.appendChild(hpText);
-
-    card.appendChild(portraitCol);
-
-    // Right: Name/Role + ATK / ARM / RNG + Carried Resource (for villagers)
-    const body = document.createElement('div');
-    body.className = 'unit-info-body';
-
-    const nameRow = document.createElement('div');
-    nameRow.className = 'unit-info-name-row';
-    const nameEl = document.createElement('span');
-    nameEl.className = 'unit-info-name';
-    this.unitNameEl = nameEl;
-    nameRow.appendChild(nameEl);
-
-    if (badgeKind !== 'none') {
-      const badge = document.createElement('span');
-      badge.className = badgeKind === 'ally' ? 'cmd-ally-badge' : 'cmd-enemy-badge';
-      badge.textContent = t(badgeKind === 'ally' ? 'panelAllyTag' : 'panelEnemyTag', this.locale);
-      nameRow.appendChild(badge);
-    }
-    body.appendChild(nameRow);
+    this.unitPortraitImg = refs.img;
+    this.unitNameEl = refs.nameEl;
+    this.hpFillEl = refs.barFillEl;
+    this.hpEl = refs.valueEl;
 
     const sameType = units.every((u) => u.type === lead.type);
     if (sameType || units.length === 1) {
@@ -532,7 +486,7 @@ export class CommandPanel {
         statsRow.appendChild(rngPill);
       }
 
-      body.appendChild(statsRow);
+      refs.body.appendChild(statsRow);
     }
 
     if (hasVillager) {
@@ -546,13 +500,11 @@ export class CommandPanel {
       this.unitCarryRowEl = carryRow;
       this.unitCarryDotEl = dot;
       this.unitCarryTextEl = text;
-      body.appendChild(carryRow);
+      refs.body.appendChild(carryRow);
     }
 
-    card.appendChild(body);
-    root.appendChild(card);
-
     this.patchUnitInfoCard(units, colorId);
+    return refs.box;
   }
 
   private patchUnitInfoCard(units: readonly Unit[], colorId: PlayerColorId): void {
@@ -572,9 +524,9 @@ export class CommandPanel {
     if (this.hpEl) {
       this.hpEl.textContent = `${totalHp}/${totalMax}`;
     }
-    if (this.progressFillEl && totalMax > 0) {
+    if (this.hpFillEl && totalMax > 0) {
       const pct = Math.max(0, Math.min(100, (totalHp / totalMax) * 100));
-      this.progressFillEl.style.width = `${pct}%`;
+      this.hpFillEl.style.width = `${pct}%`;
     }
 
     if (this.unitCarryRowEl && this.unitCarryDotEl && this.unitCarryTextEl) {
@@ -619,11 +571,111 @@ export class CommandPanel {
     }
   }
 
+  private renderResourcePanel(root: HTMLElement, st: CommandPanelSyncState): void {
+    const node = st.selectedResource!;
+    root.replaceChildren();
+
+    const title = t(`source_${node.sourceKind}` as TranslationKey, this.locale);
+    const pct = Math.max(0, Math.min(100, (node.remaining / node.initialAmount) * 100));
+
+    const refs = this.createPortraitInfoBox({
+      imgSrc: getResourcePortraitDataUrl(node.sourceKind),
+      imgAlt: title,
+      title,
+      barClass: `cmd-progress-res-${node.type}`,
+      barPct: pct,
+      valueText: `${node.remaining}/${node.initialAmount}`,
+      valueId: 'cmd-resource-amount',
+    });
+
+    this.hpEl = refs.valueEl;
+    this.hpFillEl = refs.barFillEl;
+
+    const statusRow = document.createElement('div');
+    statusRow.className = 'unit-carry-row';
+    const dot = document.createElement('span');
+    dot.className = `res-dot res-dot-${node.type}`;
+    const statusText = document.createElement('span');
+    statusText.textContent = t('panelResourceRemaining', this.locale, {
+      remaining: node.remaining,
+      total: node.initialAmount,
+    });
+    this.resRemainingEl = statusText;
+    statusRow.append(dot, statusText);
+    refs.body.appendChild(statusRow);
+
+    const hint = document.createElement('div');
+    hint.className = 'cmd-rally-hint';
+    hint.textContent = `(${node.tx}, ${node.ty}) • ${t('panelResourceHint', this.locale)}`;
+    refs.body.appendChild(hint);
+
+    root.appendChild(refs.box);
+  }
+
+  private renderWildlifePanel(root: HTMLElement, st: CommandPanelSyncState): void {
+    const animal = st.inspectedWildlife!;
+    root.replaceChildren();
+
+    const title = t(`wildlife_${animal.kind}` as TranslationKey, this.locale);
+    const pct = Math.max(0, Math.min(100, (animal.hp / animal.maxHp) * 100));
+
+    const refs = this.createPortraitInfoBox({
+      imgSrc: getWildlifePortraitDataUrl(animal.kind),
+      imgAlt: title,
+      title,
+      barClass: animal.aggressive ? 'cmd-progress-hp-enemy' : 'cmd-progress-hp',
+      barPct: pct,
+      valueText: `${Math.ceil(animal.hp)}/${animal.maxHp}`,
+      valueDanger: animal.aggressive,
+      dangerBorder: animal.aggressive,
+      badgeText: t(
+        animal.aggressive ? 'wildlifePredatorTag' : 'wildlifeNeutralTag',
+        this.locale
+      ),
+      badgeClass: animal.aggressive ? 'cmd-predator-badge' : 'cmd-wildlife-badge',
+    });
+
+    this.hpEl = refs.valueEl;
+    this.hpFillEl = refs.barFillEl;
+
+    if (animal.aggressive) {
+      const statsRow = document.createElement('div');
+      statsRow.className = 'unit-stats-row';
+
+      const atkPill = document.createElement('span');
+      atkPill.className = 'unit-stat-pill';
+      atkPill.title = t('statAttack', this.locale);
+      atkPill.textContent = `⚔ ${animal.attack}`;
+      statsRow.appendChild(atkPill);
+
+      const rngPill = document.createElement('span');
+      rngPill.className = 'unit-stat-pill';
+      rngPill.title = t('statRange', this.locale);
+      rngPill.textContent = `🎯 ${animal.range}`;
+      statsRow.appendChild(rngPill);
+
+      refs.body.appendChild(statsRow);
+    }
+
+    const hint = document.createElement('div');
+    hint.className = 'cmd-rally-hint';
+    hint.textContent = t(
+      animal.aggressive ? 'panelWildlifePredatorHint' : 'panelWildlifeHuntHint',
+      this.locale,
+      { food: animal.foodYield }
+    );
+    refs.body.appendChild(hint);
+
+    root.appendChild(refs.box);
+  }
+
   private renderCombatUnitsPanel(root: HTMLElement, st: CommandPanelSyncState): void {
     root.replaceChildren();
-    this.renderUnitInfoCard(root, st.selectedUnits, st.playerColorId, 'none');
+    root.appendChild(this.buildUnitInfoBox(st.selectedUnits, st.playerColorId, 'none'));
 
+    // Right action box only appears when Attack-Move mode is active
     if (st.attackMoveMode) {
+      const actionBox = this.createActionBox();
       const bannerRow = document.createElement('div');
       bannerRow.className = 'cmd-attack-banner';
       const txt = document.createElement('span');
@@ -636,26 +688,31 @@ export class CommandPanel {
       cancelBtn.textContent = 'Esc';
       cancelBtn.addEventListener('click', () => this.callbacks.onCancelAttackMove());
       bannerRow.appendChild(cancelBtn);
-      root.appendChild(bannerRow);
+      actionBox.appendChild(bannerRow);
+      root.appendChild(actionBox);
     }
   }
 
   private renderEnemyUnitPanel(root: HTMLElement, st: CommandPanelSyncState): void {
     const other = st.inspectedEnemyUnit!;
     root.replaceChildren();
-    this.renderUnitInfoCard(
-      root,
-      [other],
-      st.inspectedUnitColorId,
-      st.inspectedUnitIsAlly ? 'ally' : 'enemy'
+    root.appendChild(
+      this.buildUnitInfoBox(
+        [other],
+        st.inspectedUnitColorId,
+        st.inspectedUnitIsAlly ? 'ally' : 'enemy'
+      )
     );
   }
 
-  private renderVillagerBuildMenu(root: HTMLElement, st: CommandPanelSyncState): void {
+  private renderVillagerPanels(root: HTMLElement, st: CommandPanelSyncState): void {
     root.replaceChildren();
 
-    // Classic AoE-style unit info header (portrait, HP bar, role, ATK, ARM, live cargo)
-    this.renderUnitInfoCard(root, st.selectedUnits, st.playerColorId, 'none');
+    // Left box: Villager info (portrait, HP bar, role, ATK, ARM, live cargo)
+    root.appendChild(this.buildUnitInfoBox(st.selectedUnits, st.playerColorId, 'none'));
+
+    // Right box: Build Menu grid
+    const actionBox = this.createActionBox();
 
     const header = document.createElement('div');
     header.className = 'cmd-header';
@@ -681,19 +738,19 @@ export class CommandPanel {
       header.appendChild(cancelBtn);
     }
 
-    root.appendChild(header);
+    actionBox.appendChild(header);
 
     if (st.placementBuildingType) {
       const hint = document.createElement('div');
       hint.className = 'cmd-placing-banner';
       const bName = t(`building_${st.placementBuildingType}` as TranslationKey, this.locale);
       hint.textContent = t('panelPlacingHint', this.locale, { building: bName });
-      root.appendChild(hint);
+      actionBox.appendChild(hint);
     } else if (st.attackMoveMode) {
       const hint = document.createElement('div');
       hint.className = 'cmd-attack-banner';
       hint.textContent = t('panelAttackMoveHint', this.locale);
-      root.appendChild(hint);
+      actionBox.appendChild(hint);
     }
 
     const grid = document.createElement('div');
@@ -753,93 +810,116 @@ export class CommandPanel {
       grid.appendChild(btn);
     }
 
-    root.appendChild(grid);
+    actionBox.appendChild(grid);
+    root.appendChild(actionBox);
   }
 
-  private renderBuildingPanel(root: HTMLElement, st: CommandPanelSyncState): void {
-    const building = st.selectedBuilding!;
+  private buildBuildingInfoBox(
+    building: Building,
+    colorId: PlayerColorId,
+    isOtherPlayer: boolean,
+    isAlly: boolean
+  ): HTMLElement {
     const stats = BUILDING_STATS[building.type];
-    const isOtherPlayer = building.playerId !== 0;
-    const isAlly = isOtherPlayer && st.selectedBuildingIsAlly;
-    root.replaceChildren();
+    const isEnemy = isOtherPlayer && !isAlly;
+    const title = t(`building_${building.type}` as TranslationKey, this.locale);
+    const hpPct = Math.max(0, Math.min(100, (building.hp / building.maxHp) * 100));
 
-    const header = document.createElement('div');
-    header.className = 'cmd-header';
+    const refs = this.createPortraitInfoBox({
+      imgSrc: getBuildingPortraitDataUrl(building.type, colorId, building.isComplete),
+      imgAlt: title,
+      title,
+      barClass: isEnemy ? 'cmd-progress-hp-enemy' : 'cmd-progress-hp',
+      barPct: hpPct,
+      valueText: `${Math.ceil(building.hp)}/${building.maxHp}`,
+      valueDanger: isEnemy,
+      dangerBorder: isEnemy,
+      badgeText: isOtherPlayer
+        ? t(isAlly ? 'panelAllyTag' : 'panelEnemyTag', this.locale)
+        : undefined,
+      badgeClass: isOtherPlayer ? (isAlly ? 'cmd-ally-badge' : 'cmd-enemy-badge') : undefined,
+    });
 
-    const titleWrap = document.createElement('div');
-    titleWrap.className = 'cmd-title-row';
+    this.hpEl = refs.valueEl;
+    this.hpFillEl = refs.barFillEl;
 
-    const title = document.createElement('span');
-    title.className = 'cmd-title';
-    title.textContent = t(`building_${building.type}` as TranslationKey, this.locale);
-    titleWrap.appendChild(title);
-
-    if (isOtherPlayer) {
-      const badge = document.createElement('span');
-      badge.className = isAlly ? 'cmd-ally-badge' : 'cmd-enemy-badge';
-      badge.textContent = t(isAlly ? 'panelAllyTag' : 'panelEnemyTag', this.locale);
-      titleWrap.appendChild(badge);
-    }
-    header.appendChild(titleWrap);
-
-    const hpSpan = document.createElement('span');
-    hpSpan.className = isOtherPlayer && !isAlly ? 'cmd-hp cmd-hp-enemy' : 'cmd-hp';
-    hpSpan.textContent = `HP ${Math.ceil(building.hp)}/${building.maxHp}`;
-    this.hpEl = hpSpan;
-    header.appendChild(hpSpan);
-
-    root.appendChild(header);
-
-    // Strictly read-only inspection for non-owned buildings (allies & enemies)
-    if (isOtherPlayer) {
-      const barWrap = document.createElement('div');
-      barWrap.className = 'cmd-progress-track';
-      const barFill = document.createElement('div');
-      barFill.className = isAlly
-        ? 'cmd-progress-fill cmd-progress-hp'
-        : 'cmd-progress-fill cmd-progress-hp-enemy';
-      barFill.style.width = `${Math.max(0, Math.min(100, (building.hp / building.maxHp) * 100))}%`;
-      this.progressFillEl = barFill;
-      barWrap.appendChild(barFill);
-      root.appendChild(barWrap);
-
-      if (!building.isComplete) {
-        const pct = Math.floor(building.buildProgress * 100);
-        const status = document.createElement('div');
-        status.className = 'cmd-subtext';
-        status.textContent = t('panelUnderConstruction', this.locale, { pct });
-        this.buildStatusEl = status;
-        root.appendChild(status);
-      } else if (building.type === 'tower') {
-        const towerStats = document.createElement('div');
-        towerStats.className = 'cmd-subtext';
-        towerStats.textContent = t('panelStatsLine', this.locale, {
-          attack: TOWER_COMBAT_STATS.attack,
-          range: TOWER_COMBAT_STATS.range,
-        });
-        root.appendChild(towerStats);
-      }
-      return;
-    }
-
-    // Unfinished foundation view
     if (!building.isComplete) {
       const pct = Math.floor(building.buildProgress * 100);
       const status = document.createElement('div');
       status.className = 'cmd-subtext';
       status.textContent = t('panelUnderConstruction', this.locale, { pct });
       this.buildStatusEl = status;
-      root.appendChild(status);
+      refs.body.appendChild(status);
 
       const barWrap = document.createElement('div');
       barWrap.className = 'cmd-progress-track';
       const barFill = document.createElement('div');
       barFill.className = 'cmd-progress-fill cmd-progress-build';
       barFill.style.width = `${Math.max(2, pct)}%`;
-      this.progressFillEl = barFill;
+      this.actionProgressFillEl = barFill;
       barWrap.appendChild(barFill);
-      root.appendChild(barWrap);
+      refs.body.appendChild(barWrap);
+    } else if (building.type === 'tower') {
+      const statsRow = document.createElement('div');
+      statsRow.className = 'unit-stats-row';
 
+      const atkPill = document.createElement('span');
+      atkPill.className = 'unit-stat-pill';
+      atkPill.title = t('statAttack', this.locale);
+      atkPill.textContent = `⚔ ${TOWER_COMBAT_STATS.attack}`;
+      statsRow.appendChild(atkPill);
+
+      const rngPill = document.createElement('span');
+      rngPill.className = 'unit-stat-pill';
+      rngPill.title = t('statRange', this.locale);
+      rngPill.textContent = `🎯 ${TOWER_COMBAT_STATS.range}`;
+      statsRow.appendChild(rngPill);
+
+      refs.body.appendChild(statsRow);
+    } else if (building.type === 'farm' && !isOtherPlayer) {
+      const foodRow = document.createElement('div');
+      foodRow.className = 'unit-carry-row';
+      const dot = document.createElement('span');
+      dot.className = 'res-dot res-dot-food';
+      const foodText = document.createElement('span');
+      foodText.textContent = `${t('resource_food', this.locale)}: ${building.farmFoodRemaining}/${BUILDING_CONFIG.farmFoodAmount}`;
+      this.farmFoodEl = foodText;
+      foodRow.append(dot, foodText);
+      refs.body.appendChild(foodRow);
+    } else if (stats.populationBonus > 0) {
+      const popRow = document.createElement('div');
+      popRow.className = 'unit-carry-row';
+      const dot = document.createElement('span');
+      dot.className = 'res-dot res-dot-pop';
+      const popText = document.createElement('span');
+      popText.textContent = `+${stats.populationBonus} ${t('populationLabel', this.locale)}`;
+      popRow.append(dot, popText);
+      refs.body.appendChild(popRow);
+    }
+
+    return refs.box;
+  }
+
+  private renderBuildingPanels(root: HTMLElement, st: CommandPanelSyncState): void {
+    const building = st.selectedBuilding!;
+    const stats = BUILDING_STATS[building.type];
+    const isOtherPlayer = building.playerId !== 0;
+    const isAlly = isOtherPlayer && st.selectedBuildingIsAlly;
+    root.replaceChildren();
+
+    // Left box: Building Info (portrait, HP bar, status/stats)
+    root.appendChild(
+      this.buildBuildingInfoBox(building, st.selectedBuildingColorId, isOtherPlayer, isAlly)
+    );
+
+    // Strictly read-only for enemy & ally buildings -> no right action box
+    if (isOtherPlayer) {
+      return;
+    }
+
+    // Unfinished own foundation -> right box with Cancel Construction button
+    if (!building.isComplete) {
+      const actionBox = this.createActionBox();
       const cancelBtn = document.createElement('button');
       cancelBtn.type = 'button';
       cancelBtn.className = 'cmd-danger-btn';
@@ -848,40 +928,19 @@ export class CommandPanel {
       cancelBtn.addEventListener('click', () => {
         this.callbacks.onCancelConstruction(building.id);
       });
-      root.appendChild(cancelBtn);
+      actionBox.appendChild(cancelBtn);
+      root.appendChild(actionBox);
       return;
     }
 
-    // Completed Farm info
-    if (building.type === 'farm') {
-      const foodInfo = document.createElement('div');
-      foodInfo.className = 'cmd-subtext';
-      foodInfo.textContent = `${t('resource_food', this.locale)}: ${building.farmFoodRemaining}/${BUILDING_CONFIG.farmFoodAmount}`;
-      this.farmFoodEl = foodInfo;
-      root.appendChild(foodInfo);
-      return;
-    }
-
-    // Completed non-production building (House, Storage, Tower)
+    // Completed non-production building (Farm, House, Storage, Tower) -> hide right action box
     if (stats.trainableUnits.length === 0) {
-      if (building.type === 'tower') {
-        const towerStats = document.createElement('div');
-        towerStats.className = 'cmd-subtext';
-        towerStats.textContent = t('panelStatsLine', this.locale, {
-          attack: TOWER_COMBAT_STATS.attack,
-          range: TOWER_COMBAT_STATS.range,
-        });
-        root.appendChild(towerStats);
-      } else if (stats.populationBonus > 0) {
-        const popInfo = document.createElement('div');
-        popInfo.className = 'cmd-subtext';
-        popInfo.textContent = `+${stats.populationBonus} ${t('populationLabel', this.locale)}`;
-        root.appendChild(popInfo);
-      }
       return;
     }
 
-    // Completed production building: Train buttons + Age 2 upgrade (Town Center) + Queue + Rally hint
+    // Completed production building -> right action box (Age 2 progress OR Train/Age2 + Queue + Rally)
+    const actionBox = this.createActionBox();
+
     if (building.type === 'town_center' && building.ageResearchActive) {
       const pct = Math.floor(building.ageResearchProgress * 100);
       const status = document.createElement('div');
@@ -889,16 +948,16 @@ export class CommandPanel {
       status.id = 'age-research-status';
       status.textContent = t('panelAdvancingAge', this.locale, { pct });
       this.ageStatusEl = status;
-      root.appendChild(status);
+      actionBox.appendChild(status);
 
       const barWrap = document.createElement('div');
       barWrap.className = 'cmd-progress-track';
       const barFill = document.createElement('div');
       barFill.className = 'cmd-progress-fill cmd-progress-age';
       barFill.style.width = `${Math.max(3, pct)}%`;
-      this.progressFillEl = barFill;
+      this.actionProgressFillEl = barFill;
       barWrap.appendChild(barFill);
-      root.appendChild(barWrap);
+      actionBox.appendChild(barWrap);
 
       const cancelAgeBtn = document.createElement('button');
       cancelAgeBtn.type = 'button';
@@ -908,7 +967,8 @@ export class CommandPanel {
       cancelAgeBtn.addEventListener('click', () => {
         this.callbacks.onCancelAdvanceAge(building.id);
       });
-      root.appendChild(cancelAgeBtn);
+      actionBox.appendChild(cancelAgeBtn);
+      root.appendChild(actionBox);
       return;
     }
 
@@ -1002,7 +1062,7 @@ export class CommandPanel {
       trainRow.appendChild(ageBtn);
     }
 
-    root.appendChild(trainRow);
+    actionBox.appendChild(trainRow);
 
     if (building.trainQueue.length > 0) {
       const pct = Math.floor(building.trainProgress * 100);
@@ -1011,7 +1071,7 @@ export class CommandPanel {
         const warn = document.createElement('div');
         warn.className = 'cmd-pop-warning';
         warn.textContent = t('panelPopPaused', this.locale);
-        root.appendChild(warn);
+        actionBox.appendChild(warn);
       }
 
       const barWrap = document.createElement('div');
@@ -1021,9 +1081,9 @@ export class CommandPanel {
         ? 'cmd-progress-fill cmd-progress-paused'
         : 'cmd-progress-fill cmd-progress-train';
       barFill.style.width = `${Math.max(3, pct)}%`;
-      this.progressFillEl = barFill;
+      this.actionProgressFillEl = barFill;
       barWrap.appendChild(barFill);
-      root.appendChild(barWrap);
+      actionBox.appendChild(barWrap);
 
       const qLabel = document.createElement('div');
       qLabel.className = 'cmd-subtext';
@@ -1031,7 +1091,7 @@ export class CommandPanel {
         count: building.trainQueue.length,
         max: BUILDING_CONFIG.maxQueueSize,
       });
-      root.appendChild(qLabel);
+      actionBox.appendChild(qLabel);
 
       const qStrip = document.createElement('div');
       qStrip.className = 'cmd-queue-strip';
@@ -1048,12 +1108,14 @@ export class CommandPanel {
         });
         qStrip.appendChild(slotBtn);
       });
-      root.appendChild(qStrip);
+      actionBox.appendChild(qStrip);
     }
 
     const rallyHint = document.createElement('div');
     rallyHint.className = 'cmd-rally-hint';
     rallyHint.textContent = t('panelRallyHint', this.locale);
-    root.appendChild(rallyHint);
+    actionBox.appendChild(rallyHint);
+
+    root.appendChild(actionBox);
   }
 }

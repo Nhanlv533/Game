@@ -57,6 +57,7 @@ export interface CommandPanelSyncState {
   readonly playerColorId: PlayerColorId;
   readonly selectedBuilding: Building | null;
   readonly selectedBuildingIsAlly: boolean;
+  readonly selectedBuildingColorId: PlayerColorId;
   readonly selectedResource: ResourceNode | null;
   readonly inspectedEnemyUnit: Unit | null;
   readonly inspectedUnitIsAlly: boolean;
@@ -1308,6 +1309,9 @@ export class MapScene extends Phaser.Scene {
         selectedBuildingIsAlly: selectedBuilding
           ? this.world.areAllies(0, selectedBuilding.playerId)
           : false,
+        selectedBuildingColorId: selectedBuilding
+          ? this.world.getPlayerColorId(selectedBuilding.playerId)
+          : this.world.getPlayerColorId(0),
         selectedResource,
         inspectedEnemyUnit,
         inspectedUnitIsAlly: inspectedEnemyUnit

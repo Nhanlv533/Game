@@ -410,20 +410,38 @@ body,
 
 #command-panel {
   display: none;
-  flex-direction: column;
+  flex-direction: row;
+  align-items: flex-end;
   gap: 8px;
-  position: fixed;
-  right: 250px;
-  bottom: 10px;
-  width: 312px;
-  padding: 10px 12px;
+  pointer-events: none;
+}
+
+.cmd-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px;
   border-radius: 10px;
   border: 1px solid rgba(212, 172, 13, 0.5);
   background: rgba(18, 28, 40, 0.92);
   backdrop-filter: blur(8px);
   color: #ecf0f1;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  z-index: 25;
+  pointer-events: auto;
+}
+
+.cmd-info-box {
+  width: 252px;
+  min-height: 86px;
+  justify-content: center;
+}
+
+.cmd-info-box-enemy {
+  border-color: rgba(255, 107, 107, 0.58);
+}
+
+.cmd-action-box {
+  width: 304px;
 }
 
 .cmd-header {
@@ -1185,7 +1203,7 @@ body,
   align-items: flex-start;
   gap: 6px;
   pointer-events: none;
-  z-index: 20;
+  z-index: 25;
 }
 
 #hud-bottom .hud-metrics {
@@ -1345,19 +1363,11 @@ body,
   background: rgba(26, 86, 78, 0.92);
 }
 
-/* Classic AoE-style Unit Info Card inside CommandPanel */
+/* Classic AoE-style Portrait Info Card inside .cmd-info-box */
 .unit-info-card {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px 8px;
-  border-radius: 7px;
-  border: 1px solid rgba(244, 208, 63, 0.34);
-  background: rgba(11, 18, 28, 0.85);
-}
-
-.unit-info-card-enemy {
-  border-color: rgba(255, 107, 107, 0.45);
 }
 
 .unit-portrait-col {
@@ -1366,20 +1376,24 @@ body,
   align-items: center;
   gap: 3px;
   flex-shrink: 0;
-  width: 54px;
+  width: 58px;
 }
 
 .unit-portrait-img {
   width: 48px;
   height: 48px;
   border-radius: 6px;
-  border: 1.5px solid rgba(212, 172, 13, 0.6);
+  border: 1.5px solid rgba(212, 172, 13, 0.62);
   background: #0d1520;
   display: block;
 }
 
+.cmd-info-box-enemy .unit-portrait-img {
+  border-color: rgba(255, 107, 107, 0.72);
+}
+
 .unit-portrait-hp-track {
-  width: 50px;
+  width: 52px;
   height: 5px;
   border-radius: 3px;
   background: rgba(255, 255, 255, 0.14);
@@ -1388,10 +1402,11 @@ body,
 
 .unit-portrait-hp-text {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 700;
   color: #55efc4;
   line-height: 1.1;
+  white-space: nowrap;
 }
 
 .unit-portrait-hp-text-enemy {

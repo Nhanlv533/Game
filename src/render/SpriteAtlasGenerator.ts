@@ -52,12 +52,20 @@ export function getUnitSpriteKey(
   return `spr-unit-${type}-${colorId}-${frame}`;
 }
 
+function drawPortraitBackdrop(ctx: CanvasRenderingContext2D): void {
+  const grad = ctx.createRadialGradient(26, 22, 4, 26, 26, 30);
+  grad.addColorStop(0, '#243447');
+  grad.addColorStop(1, '#0c131c');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 52, 52);
+}
+
 export function getUnitPortraitDataUrl(
   type: UnitType,
   colorId: PlayerColorId,
   villagerRole: VillagerRole = 'none'
 ): string {
-  const key = `${type}|${colorId}|${type === 'villager' ? villagerRole : ''}`;
+  const key = `u|${type}|${colorId}|${type === 'villager' ? villagerRole : ''}`;
   const cached = portraitDataUrlCache.get(key);
   if (cached) return cached;
 
@@ -67,12 +75,7 @@ export function getUnitPortraitDataUrl(
   const ctx = canvas.getContext('2d');
   if (!ctx) return '';
 
-  // Classic dark framed portrait backdrop
-  const grad = ctx.createRadialGradient(26, 22, 4, 26, 26, 30);
-  grad.addColorStop(0, '#243447');
-  grad.addColorStop(1, '#0c131c');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 52, 52);
+  drawPortraitBackdrop(ctx);
 
   ctx.save();
   if (type === 'cavalry') {
@@ -83,6 +86,113 @@ export function getUnitPortraitDataUrl(
     ctx.translate(26, 45);
     ctx.scale(1.12, 1.12);
     drawUnitSprite(ctx, type, PLAYER_COLORS[colorId], 0, 0, 0, villagerRole);
+  }
+  ctx.restore();
+
+  const url = canvas.toDataURL();
+  portraitDataUrlCache.set(key, url);
+  return url;
+}
+
+export function getBuildingPortraitDataUrl(
+  type: BuildingType,
+  colorId: PlayerColorId,
+  isComplete: boolean = true
+): string {
+  const key = `b|${type}|${colorId}|${isComplete ? 1 : 0}`;
+  const cached = portraitDataUrlCache.get(key);
+  if (cached) return cached;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 52;
+  canvas.height = 52;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  drawPortraitBackdrop(ctx);
+
+  const size = type === 'tower' ? 1 : type === 'house' || type === 'storage' || type === 'farm' ? 2 : 3;
+  const palette = PLAYER_COLORS[colorId];
+
+  ctx.save();
+  if (!isComplete) {
+    const scale = size === 1 ? 0.56 : size === 2 ? 0.36 : 0.24;
+    const offsetY = size === 1 ? 37 : 33;
+    ctx.translate(26, offsetY);
+    ctx.scale(scale, scale);
+    drawFoundationSprite(ctx, size, palette, 0, 0);
+  } else if (type === 'tower') {
+    ctx.translate(26, 44);
+    ctx.scale(0.45, 0.45);
+    drawBuildingSprite(ctx, type, palette, 0, 0);
+  } else if (type === 'farm') {
+    ctx.translate(26, 28);
+    ctx.scale(0.38, 0.38);
+    drawBuildingSprite(ctx, type, palette, 0, 0);
+  } else if (size === 2) {
+    ctx.translate(26, 38);
+    ctx.scale(0.4, 0.4);
+    drawBuildingSprite(ctx, type, palette, 0, 0);
+  } else {
+    ctx.translate(26, 36);
+    ctx.scale(0.24, 0.24);
+    drawBuildingSprite(ctx, type, palette, 0, 0);
+  }
+  ctx.restore();
+
+  const url = canvas.toDataURL();
+  portraitDataUrlCache.set(key, url);
+  return url;
+}
+
+export function getResourcePortraitDataUrl(kind: ResourceSourceKind): string {
+  const key = `r|${kind}`;
+  const cached = portraitDataUrlCache.get(key);
+  if (cached) return cached;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 52;
+  canvas.height = 52;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  drawPortraitBackdrop(ctx);
+
+  const dims = getResourceCanvasSize(kind);
+  const scale = Math.min(46 / dims.w, 46 / dims.h);
+  ctx.save();
+  ctx.translate(26 - (dims.w * scale) * 0.5, 26 - (dims.h * scale) * 0.5);
+  ctx.scale(scale, scale);
+  drawResourceSprite(ctx, kind, dims.w, dims.h);
+  ctx.restore();
+
+  const url = canvas.toDataURL();
+  portraitDataUrlCache.set(key, url);
+  return url;
+}
+
+export function getWildlifePortraitDataUrl(kind: WildlifeKind): string {
+  const key = `w|${kind}`;
+  const cached = portraitDataUrlCache.get(key);
+  if (cached) return cached;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = 52;
+  canvas.height = 52;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+
+  drawPortraitBackdrop(ctx);
+
+  ctx.save();
+  if (kind === 'lion') {
+    ctx.translate(25, 39);
+    ctx.scale(1.25, 1.25);
+    drawWildlifeSprite(ctx, kind, 0, 0, 0);
+  } else {
+    ctx.translate(23, 41);
+    ctx.scale(1.6, 1.6);
+    drawWildlifeSprite(ctx, kind, 0, 0, 0);
   }
   ctx.restore();
 
