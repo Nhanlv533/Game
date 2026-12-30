@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import type { Building, PlayerId, ResourceNode, TilePos } from '../core';
+import type { Building, FogBuildingGhost, PlayerId, ResourceNode, TilePos } from '../core';
 import { BUILDING_STATS, type BuildingType } from '../data/buildings';
 import { ISO_CONFIG } from '../data/config';
 import type { PlayerColorId } from '../data/match';
@@ -8,6 +8,7 @@ import {
   PLAYER_COLORS,
   type PlayerVisualPalette,
 } from '../data/units';
+import { FOG_VISUAL_CONFIG } from '../data/vision';
 import {
   getTileDiamondVertices,
   gridToWorld,
@@ -18,8 +19,9 @@ import {
 
 interface DrawableEntity {
   readonly depth: number;
-  readonly kind: 'building' | 'resource';
+  readonly kind: 'building' | 'ghost' | 'resource';
   readonly building?: Building;
+  readonly ghost?: FogBuildingGhost;
   readonly resource?: ResourceNode;
 }
 
@@ -56,7 +58,8 @@ export class WorldEntityRenderer {
     placementPreview: PlacementPreviewState | null = null,
     selectedResourceId: number | null = null,
     getPlayerColor?: (playerId: PlayerId) => PlayerColorId,
-    isAlly?: (playerId: PlayerId) => boolean
+    isAlly?: (playerId: PlayerId) => boolean,
+    ghosts: readonly FogBuildingGhost[] = []
   ): void {
     this.getPlayerColor = getPlayerColor;
     this.isAlly = isAlly;
@@ -123,6 +126,30 @@ export class WorldEntityRenderer {
       });
     }
 
+    for (const ghost of ghosts) {
+      const center = gridToWorld(
+        ghost.tx + ghost.width * 0.5,
+        ghost.ty + ghost.height * 0.5,
+        ISO_CONFIG
+      );
+      if (
+        center.wx < minWx - 140 ||
+        center.wx > maxWx + 140 ||
+        center.wy < minWy - 140 ||
+        center.wy > maxWy + 140
+      ) {
+        continue;
+      }
+      const baseDepth = ghost.walkable
+        ? ghost.tx + ghost.ty - 100
+        : ghost.tx + ghost.ty + ghost.width + ghost.height - 1;
+      visible.push({
+        depth: baseDepth,
+        kind: 'ghost',
+        ghost,
+      });
+    }
+
     visible.sort((a, b) => a.depth - b.depth);
 
     for (const item of visible) {
@@ -130,6 +157,8 @@ export class WorldEntityRenderer {
         this.drawResourceNode(item.resource);
       } else if (item.kind === 'building' && item.building) {
         this.drawBuilding(item.building, item.building.id === selectedBuildingId);
+      } else if (item.kind === 'ghost' && item.ghost) {
+        this.drawGhostBuilding(item.ghost);
       }
     }
 
@@ -570,6 +599,88 @@ export class WorldEntityRenderer {
     }
 
     this.drawBuildingBars(building, isSelected, wallH + peakH + 16);
+  }
+
+  /** Renders a last-seen enemy building silhouette in Explored fog without live HP or progress bars. */
+  private drawGhostBuilding(ghost: FogBuildingGhost): void {
+    const g = this.graphics;
+    const palette = this.resolvePalette(ghost.playerId);
+    const alpha = FOG_VISUAL_CONFIG.ghostBuildingAlpha;
+
+    const top = gridToWorld(ghost.tx, ghost.ty, ISO_CONFIG);
+    const right = gridToWorld(ghost.tx + ghost.width, ghost.ty, ISO_CONFIG);
+    const bottom = gridToWorld(ghost.tx + ghost.width, ghost.ty + ghost.height, ISO_CONFIG);
+    const left = gridToWorld(ghost.tx, ghost.ty + ghost.height, ISO_CONFIG);
+
+    // Base footprint
+    g.fillStyle(0x4b5563, alpha * 0.85);
+    g.beginPath();
+    g.moveTo(top.wx, top.wy);
+    g.lineTo(right.wx, right.wy);
+    g.lineTo(bottom.wx, bottom.wy);
+    g.lineTo(left.wx, left.wy);
+    g.closePath();
+    g.fillPath();
+
+    if (ghost.type === 'farm') {
+      g.lineStyle(1, 0x9ca3af, alpha);
+      g.strokePath();
+      return;
+    }
+
+    const inset = ghost.width >= 3 ? 0.14 : 0.16;
+    const kTop = gridToWorld(ghost.tx + inset, ghost.ty + inset, ISO_CONFIG);
+    const kRight = gridToWorld(ghost.tx + ghost.width - inset, ghost.ty + inset, ISO_CONFIG);
+    const kBottom = gridToWorld(
+      ghost.tx + ghost.width - inset,
+      ghost.ty + ghost.height - inset,
+      ISO_CONFIG
+    );
+    const kLeft = gridToWorld(ghost.tx + inset, ghost.ty + ghost.height - inset, ISO_CONFIG);
+
+    const baseWallH = ghost.type === 'tower' ? 38 : ghost.type === 'town_center' ? 28 : 20;
+    const wallH = ghost.isComplete ? baseWallH : baseWallH * (0.25 + 0.75 * ghost.buildProgress);
+    const peakH = ghost.type === 'town_center' ? 16 : ghost.type === 'tower' ? 10 : 12;
+
+    // Left wall
+    g.fillStyle(0x6b7280, alpha);
+    g.beginPath();
+    g.moveTo(kLeft.wx, kLeft.wy);
+    g.lineTo(kBottom.wx, kBottom.wy);
+    g.lineTo(kBottom.wx, kBottom.wy - wallH);
+    g.lineTo(kLeft.wx, kLeft.wy - wallH);
+    g.closePath();
+    g.fillPath();
+
+    // Right wall
+    g.fillStyle(0x4b5563, alpha);
+    g.beginPath();
+    g.moveTo(kBottom.wx, kBottom.wy);
+    g.lineTo(kRight.wx, kRight.wy);
+    g.lineTo(kRight.wx, kRight.wy - wallH);
+    g.lineTo(kBottom.wx, kBottom.wy - wallH);
+    g.closePath();
+    g.fillPath();
+
+    // Roof in muted faction color
+    const roofPeakX = (kTop.wx + kBottom.wx) * 0.5;
+    const roofPeakY = (kTop.wy + kBottom.wy) * 0.5 - wallH - peakH;
+
+    g.fillStyle(palette.primary, alpha);
+    g.beginPath();
+    g.moveTo(kLeft.wx, kLeft.wy - wallH);
+    g.lineTo(kBottom.wx, kBottom.wy - wallH);
+    g.lineTo(roofPeakX, roofPeakY);
+    g.closePath();
+    g.fillPath();
+
+    g.fillStyle(palette.outline, alpha);
+    g.beginPath();
+    g.moveTo(kBottom.wx, kBottom.wy - wallH);
+    g.lineTo(kRight.wx, kRight.wy - wallH);
+    g.lineTo(roofPeakX, roofPeakY);
+    g.closePath();
+    g.fillPath();
   }
 
   private drawBuildingBars(building: Building, isSelected: boolean, topOffsetPx: number): void {

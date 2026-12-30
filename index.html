@@ -45,12 +45,32 @@
           </div>
           <div class="hud-divider"></div>
           <span id="res-age-pill" class="hud-age-pill" data-age="1">Đời 1</span>
+          <button
+            id="idle-villager-btn"
+            class="hud-idle-btn"
+            type="button"
+            data-has-idle="true"
+            title="Bấm hoặc nhấn (.) chọn dân rảnh • Shift+. chọn hết"
+          >
+            Rảnh: 5 (.)
+          </button>
         </div>
 
-        <div id="hud-timer-panel" class="hud-panel hud-timer" aria-label="Match timer">
+        <div id="hud-timer-panel" class="hud-panel hud-timer" aria-label="Match timer" data-paused="false">
           <span class="hud-timer-icon" aria-hidden="true">⏱</span>
           <span id="hud-timer-value" class="hud-timer-value">00:00</span>
           <span id="hud-timer-speed" class="hud-timer-speed" data-fast="false">1×</span>
+          <span id="hud-timer-paused" class="hud-timer-paused" data-visible="false">TẠM DỪNG</span>
+          <button
+            id="pause-toggle-btn"
+            class="hud-pause-btn"
+            type="button"
+            data-paused="false"
+            aria-label="Pause / Resume"
+            title="Tạm dừng / Tiếp tục (P)"
+          >
+            ⏸
+          </button>
         </div>
 
         <div class="hud-panel hud-actions">
@@ -63,10 +83,15 @@
         </div>
       </header>
 
+      <div id="pause-banner" role="status" data-visible="false"></div>
       <div id="spectator-banner" role="status" data-visible="false"></div>
       <div id="hud-toast" role="status" aria-live="polite" data-visible="false"></div>
 
       <aside id="command-panel" aria-label="Command panel"></aside>
+
+      <div id="minimap-panel" class="hud-panel" aria-label="Minimap">
+        <canvas id="minimap-canvas"></canvas>
+      </div>
 
       <div id="main-menu-overlay" role="dialog" aria-modal="true" data-visible="true"></div>
 

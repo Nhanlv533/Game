@@ -23,6 +23,7 @@ import {
   type ResourceType,
 } from '../data/resources';
 import { STAGE2_INITIAL_ARMY, UNIT_STATS, type ResourceCost, type UnitType } from '../data/units';
+import { VISION_CONFIG, type FogMode } from '../data/vision';
 import { WILDLIFE_GEN_CONFIG, type WildlifeKind } from '../data/wildlife';
 import {
   createBuilding,
@@ -31,6 +32,12 @@ import {
   getBuildingPerimeterTiles,
   type Building,
 } from './building';
+import {
+  FogOfWarSystem,
+  type CombatAlertPing,
+  type FogBuildingGhost,
+  type FogState,
+} from './fog';
 import { computeFormationTargets } from './formation';
 import type { GameMap } from './map';
 import { findNearestPassableTile, findPath, hasClearLineOfSight } from './pathfinding';
@@ -129,6 +136,7 @@ export interface ResourceAccounting {
 export class GameWorld {
   readonly map: GameMap;
   readonly rng: SeededRng;
+  readonly fog: FogOfWarSystem;
 
   private readonly units: Unit[] = [];
   private readonly unitById = new Map<number, Unit>();
@@ -194,6 +202,80 @@ export class GameWorld {
   constructor(map: GameMap, seed: number = map.seed) {
     this.map = map;
     this.rng = new SeededRng(seed);
+    this.fog = new FogOfWarSystem(map.width, map.height, 'standard');
+  }
+
+  getFogMode(): FogMode {
+    return this.fog.getMode();
+  }
+
+  setFogMode(mode: FogMode): void {
+    this.fog.reset(mode);
+    this.recomputeFog();
+  }
+
+  getFogState(playerId: PlayerId, tx: number, ty: number): FogState {
+    return this.fog.getTileState(playerId, tx, ty);
+  }
+
+  isTileVisibleTo(playerId: PlayerId, tx: number, ty: number): boolean {
+    return this.fog.isTileVisible(playerId, tx, ty);
+  }
+
+  isTileExploredBy(playerId: PlayerId, tx: number, ty: number): boolean {
+    return this.fog.isTileExplored(playerId, tx, ty);
+  }
+
+  isPointVisibleTo(playerId: PlayerId, x: number, y: number): boolean {
+    return this.fog.isPointVisible(playerId, x, y);
+  }
+
+  isUnitVisibleTo(playerId: PlayerId, unit: Unit): boolean {
+    return this.areAllies(playerId, unit.playerId) || this.fog.isPointVisible(playerId, unit.x, unit.y);
+  }
+
+  isBuildingVisibleTo(playerId: PlayerId, building: Building): boolean {
+    return this.fog.isBuildingVisible(playerId, building, (a, b) => this.areAllies(a, b));
+  }
+
+  isWildlifeVisibleTo(playerId: PlayerId, animal: Wildlife): boolean {
+    return this.fog.isPointVisible(playerId, animal.x, animal.y);
+  }
+
+  isProjectileVisibleTo(playerId: PlayerId, projectile: Projectile): boolean {
+    return (
+      this.areAllies(playerId, projectile.playerId) ||
+      this.fog.isPointVisible(playerId, projectile.x, projectile.y)
+    );
+  }
+
+  getHiddenBuildingGhosts(playerId: PlayerId): FogBuildingGhost[] {
+    return this.fog.getHiddenBuildingGhosts(playerId);
+  }
+
+  getCombatAlerts(playerId: PlayerId): readonly CombatAlertPing[] {
+    return this.fog.getCombatAlerts(playerId);
+  }
+
+  recomputeFog(): void {
+    this.fog.recompute(
+      this.activePlayers,
+      this.units,
+      this.buildings,
+      (a, b) => this.areAllies(a, b),
+      this.matchOutcome.status === 'ended'
+    );
+  }
+
+  getIdleVillagers(playerId: PlayerId): Unit[] {
+    const out: Unit[] = [];
+    for (const u of this.units) {
+      if (u.playerId === playerId && u.type === 'villager' && u.state === 'idle' && u.hp > 0) {
+        out.push(u);
+      }
+    }
+    out.sort((a, b) => a.id - b.id);
+    return out;
   }
 
   getActivePlayers(): readonly PlayerId[] {
@@ -896,6 +978,10 @@ export class GameWorld {
             : RESOURCE_GATHER_CONFIG.standardStartingVillagers;
       this.spawnVillagersAroundBuilding(tc, count);
     }
+
+    // 7. Reset and compute initial Fog of War for all active players
+    this.fog.reset(config?.fogMode ?? 'standard');
+    this.recomputeFog();
   }
 
   /**
@@ -932,9 +1018,11 @@ export class GameWorld {
     }
 
     this.tick += 1;
+    this.fog.tickTimers(dtSec);
 
     this.processCommands();
     if (this.matchOutcome.status !== 'playing') {
+      this.recomputeFog();
       return;
     }
 
@@ -944,14 +1032,20 @@ export class GameWorld {
     this.updateWildlife(dtSec);
     this.updateCombat(dtSec);
     if (this.matchOutcome.status !== 'playing') {
+      this.recomputeFog();
       return;
     }
     this.updateTowerCombat(dtSec);
     this.updateProjectiles(dtSec);
     if (this.matchOutcome.status !== 'playing') {
+      this.recomputeFog();
       return;
     }
     this.updateUnits(dtSec);
+
+    if (this.tick % VISION_CONFIG.updateIntervalTicks === 0) {
+      this.recomputeFog();
+    }
   }
 
   private spawnVillagersAroundBuilding(building: Building, count: number): void {
@@ -1559,7 +1653,7 @@ export class GameWorld {
               w.attackCooldown = w.attackIntervalSec;
               w.attackFlashTicks = COMBAT_CONFIG.attackFlashTicks;
               w.attackFlashTarget = { x: target.x, y: target.y };
-              this.applyDamageToUnit(target, w.attack);
+              this.applyDamageToUnit(target, w.attack, { x: w.x, y: w.y });
 
               // Villager self-defense against attacking Lion (fights back unless player ordered move away)
               if (
@@ -1865,7 +1959,7 @@ export class GameWorld {
               unit.attackFlashTicks = COMBAT_CONFIG.attackFlashTicks;
               unit.attackFlashTarget = { x: targetUnit.x, y: targetUnit.y };
               const dmg = computeUnitDamage(unit.attack, unit.type, targetUnit.type);
-              this.applyDamageToUnit(targetUnit, dmg);
+              this.applyDamageToUnit(targetUnit, dmg, { x: unit.x, y: unit.y });
             }
           }
         } else {
@@ -1944,7 +2038,7 @@ export class GameWorld {
             } else {
               unit.attackFlashTicks = COMBAT_CONFIG.attackFlashTicks;
               unit.attackFlashTarget = bCenter;
-              this.applyDamageToBuilding(targetBuilding, unit.attack);
+              this.applyDamageToBuilding(targetBuilding, unit.attack, { x: unit.x, y: unit.y });
             }
           }
         } else {
@@ -2071,7 +2165,7 @@ export class GameWorld {
           p.attackerUnitType !== null
             ? computeUnitDamage(p.baseDamage, p.attackerUnitType, hitUnit.type)
             : p.baseDamage;
-        this.applyDamageToUnit(hitUnit, dmg);
+        this.applyDamageToUnit(hitUnit, dmg, { x: p.originX, y: p.originY });
         this.projectiles.splice(i, 1);
         continue;
       }
@@ -2108,7 +2202,7 @@ export class GameWorld {
       }
 
       if (hitBuilding) {
-        this.applyDamageToBuilding(hitBuilding, p.baseDamage);
+        this.applyDamageToBuilding(hitBuilding, p.baseDamage, { x: p.originX, y: p.originY });
         this.projectiles.splice(i, 1);
         continue;
       }
@@ -2129,10 +2223,25 @@ export class GameWorld {
     }
   }
 
-  private applyDamageToUnit(unit: Unit, damage: number): void {
+  private notifyTeamUnderAttack(
+    victimId: PlayerId,
+    victimPos: GridPos,
+    attackerPos?: GridPos
+  ): void {
+    for (const pid of this.activePlayers) {
+      if (!this.areAllies(victimId, pid)) continue;
+      this.fog.registerCombatAlert(pid, victimPos.x, victimPos.y);
+      if (attackerPos && !this.fog.isPointVisible(pid, attackerPos.x, attackerPos.y)) {
+        this.fog.registerTempReveal(pid, attackerPos.x, attackerPos.y);
+      }
+    }
+  }
+
+  private applyDamageToUnit(unit: Unit, damage: number, attackerPos?: GridPos): void {
     if (damage <= 0 || unit.hp <= 0) {
       return;
     }
+    this.notifyTeamUnderAttack(unit.playerId, { x: unit.x, y: unit.y }, attackerPos);
     unit.hp -= damage;
     if (unit.hp <= 0) {
       unit.hp = 0;
@@ -2165,10 +2274,11 @@ export class GameWorld {
     }
   }
 
-  private applyDamageToBuilding(building: Building, damage: number): void {
+  private applyDamageToBuilding(building: Building, damage: number, attackerPos?: GridPos): void {
     if (damage <= 0 || building.hp <= 0) {
       return;
     }
+    this.notifyTeamUnderAttack(building.playerId, getBuildingCenter(building), attackerPos);
     building.hp -= damage;
     if (building.hp <= 0) {
       building.hp = 0;

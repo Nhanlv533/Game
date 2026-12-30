@@ -9,6 +9,7 @@ import {
   MIN_BOT_COUNT,
   PLAYER_COLOR_ORDER,
   PLAYER_COLORS,
+  type FogMode,
   type MapSizeId,
   type MatchConfig,
   type MatchPresetId,
@@ -17,6 +18,7 @@ import {
   type PlayerSlotConfig,
   type TeamSelection,
 } from '../data/match';
+import { FOG_MODE_ORDER } from '../data/vision';
 
 export interface MainMenuCallbacks {
   readonly onStartMatch: (config: MatchConfig) => void;
@@ -133,12 +135,21 @@ export class MainMenu {
     };
   }
 
+  private setFogMode(fogMode: FogMode): void {
+    this.config = {
+      ...this.config,
+      fogMode,
+    };
+    this.render();
+  }
+
   private applyPreset(preset: MatchPresetId): void {
     this.config = createPresetMatchConfig(
       preset,
       this.config.globalDifficulty,
       this.config.mapSize,
-      this.config.seed
+      this.config.seed,
+      this.config.fogMode
     );
     this.render();
   }
@@ -356,6 +367,27 @@ export class MainMenu {
     });
     seedRow.appendChild(randBtn);
     seedSection.appendChild(seedRow);
+
+    // 4b. Fog of War mode selector
+    const fogLabel = document.createElement('div');
+    fogLabel.className = 'menu-section-label menu-sub-label';
+    fogLabel.textContent = t('menuFogLabel', this.locale);
+    seedSection.appendChild(fogLabel);
+
+    const fogRow = document.createElement('div');
+    fogRow.className = 'menu-seg-group';
+    for (const mode of FOG_MODE_ORDER) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'menu-seg-btn';
+      btn.dataset.fogMode = mode;
+      btn.dataset.active = String(this.config.fogMode === mode);
+      btn.textContent = t(`fogMode_${mode}` as TranslationKey, this.locale);
+      btn.addEventListener('click', () => this.setFogMode(mode));
+      fogRow.appendChild(btn);
+    }
+    seedSection.appendChild(fogRow);
+
     topGrid.appendChild(seedSection);
 
     card.appendChild(topGrid);

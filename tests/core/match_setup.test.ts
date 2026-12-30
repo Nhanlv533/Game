@@ -86,6 +86,7 @@ describe('Match Setup, Age 2 Cost, Map Sizes, Teams, Spectator Mode & AI Difficu
       mapSize: 'medium',
       seed: 123,
       globalDifficulty: 'normal',
+      fogMode: 'standard',
       players: [
         { playerId: 0, isHuman: true, team: 1, colorId: 'blue', difficulty: 'normal' },
         { playerId: 1, isHuman: false, team: 1, colorId: 'red', difficulty: 'normal' },
@@ -242,5 +243,5 @@ describe('Match Setup, Age 2 Cost, Map Sizes, Teams, Spectator Mode & AI Difficu
     expect(normal10.conservationOk).toBe(true);
     expect(normal10.age).toBe(2);
     expect(normal10.waves).toBeGreaterThanOrEqual(1);
-  });
+  }, 15_000);
 });

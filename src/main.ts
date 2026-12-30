@@ -5,7 +5,7 @@ import { TERRAIN_VISUAL_CONFIG } from './data/config';
 import { DEFAULT_LOCALE, nextLocale, type Locale } from './data/i18n';
 import { createDefaultMatchConfig, type MatchConfig } from './data/match';
 import { MapScene } from './render/MapScene';
-import { CommandPanel, MainMenu, MapHud } from './ui';
+import { CommandPanel, MainMenu, MapHud, Minimap } from './ui';
 
 interface KeyboardLockNavigator extends Navigator {
   readonly keyboard?: {
@@ -31,6 +31,8 @@ const LOCKED_GAME_KEYS = [
   'KeyR',
   'KeyS',
   'KeyH',
+  'KeyP',
+  'Period',
   'Delete',
 ];
 
@@ -87,6 +89,15 @@ let matchEnded = false;
 
 const initialWorld = buildWorldFromConfig(activeMatchConfig);
 
+const minimap = new Minimap({
+  onFocusGridPos: (pos) => {
+    mapScene.centerCameraOnGrid(pos);
+  },
+  onRightClickGridPos: (pos) => {
+    mapScene.issueMinimapRightClickOrder(pos);
+  },
+});
+
 const commandPanel = new CommandPanel({
   onStartBuild: (buildingType) => {
     mapScene.startBuildPlacement(buildingType);
@@ -128,7 +139,7 @@ const launchMatch = (config: MatchConfig): void => {
   hud.hideMatchModal();
   const freshWorld = buildWorldFromConfig(config);
   mapScene.startNewMatch(freshWorld, config);
-  mapScene.setSimulationPaused(false);
+  mapScene.setMenuPaused(false);
   hud.setGameSpeed(mapScene.getGameSpeed());
 };
 
@@ -138,7 +149,7 @@ const mainMenu = new MainMenu(
       launchMatch(config);
     },
     onResumeMatch: () => {
-      mapScene.setSimulationPaused(false);
+      mapScene.setMenuPaused(false);
     },
     onToggleLocale: toggleAllLocales,
   },
@@ -157,7 +168,7 @@ const hud = new MapHud({
     mapScene.resetCameraToHome();
   },
   onOpenMenu: () => {
-    mapScene.setSimulationPaused(true);
+    mapScene.setMenuPaused(true);
     hud.hideMatchModal();
     mainMenu.open(hasStartedMatch && !matchEnded);
   },
@@ -175,6 +186,12 @@ const hud = new MapHud({
   },
   onSpeedCycle: () => {
     hud.setGameSpeed(mapScene.cycleQuickGameSpeed());
+  },
+  onCycleIdleVillager: (selectAll) => {
+    mapScene.cycleIdleVillager(selectAll);
+  },
+  onTogglePause: () => {
+    mapScene.toggleUserPause();
   },
   onSurrender: () => {
     mapScene.issueSurrender();
@@ -246,12 +263,21 @@ const mapScene = new MapScene(
     onGameTimeChange: (seconds) => {
       hud.setGameTime(seconds);
     },
+    onIdleVillagerCountChange: (count) => {
+      hud.setIdleVillagerCount(count);
+    },
+    onUserPauseChange: (paused) => {
+      hud.setUserPaused(paused);
+    },
+    onMinimapUpdate: (world, view, nowMs, force) => {
+      minimap.render(world, view, nowMs, force);
+    },
   },
   activeMatchConfig
 );
 
 // Start paused behind the Main Menu until the user clicks "Start New Game"
-mapScene.setSimulationPaused(true);
+mapScene.setMenuPaused(true);
 
 hud.setLocale(currentLocale);
 commandPanel.setLocale(currentLocale);

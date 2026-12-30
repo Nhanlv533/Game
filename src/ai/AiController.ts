@@ -200,34 +200,15 @@ export class AiController {
 
   private updateVisionMemory(
     world: GameWorld,
-    myUnits: readonly Unit[],
-    myBuildings: readonly Building[]
+    _myUnits: readonly Unit[],
+    _myBuildings: readonly Building[]
   ): void {
-    const visionSources: { readonly x: number; readonly y: number; readonly rSq: number }[] = [];
-    for (const u of myUnits) {
-      visionSources.push({ x: u.x, y: u.y, rSq: AI_CONFIG.unitSightRange ** 2 });
-    }
-    for (const b of myBuildings) {
-      const c = getBuildingCenter(b);
-      const r = b.type === 'town_center' ? AI_CONFIG.tcSightRange : AI_CONFIG.buildingSightRange;
-      visionSources.push({ x: c.x, y: c.y, rSq: r * r });
-    }
+    const pid = this.playerId;
 
-    const isVisible = (x: number, y: number): boolean => {
-      for (const s of visionSources) {
-        const dx = x - s.x;
-        const dy = y - s.y;
-        if (dx * dx + dy * dy <= s.rSq) {
-          return true;
-        }
-      }
-      return false;
-    };
-
-    // Discover resource nodes within sight & prune depleted ones
+    // Discover resource nodes within explored/visible fog & prune depleted ones
     for (const res of world.getResources()) {
       if (res.remaining <= 0) continue;
-      if (!this.discoveredResources.has(res.id) && isVisible(res.tx + 0.5, res.ty + 0.5)) {
+      if (!this.discoveredResources.has(res.id) && world.isTileExploredBy(pid, res.tx, res.ty)) {
         this.discoveredResources.add(res.id);
       }
     }
@@ -238,10 +219,10 @@ export class AiController {
       }
     }
 
-    // Discover passive poultry within sight & prune dead ones
+    // Discover passive poultry strictly within live Fog vision & prune dead ones
     for (const w of world.getWildlife()) {
       if (w.aggressive || w.hp <= 0) continue;
-      if (!this.discoveredPoultry.has(w.id) && isVisible(w.x, w.y)) {
+      if (!this.discoveredPoultry.has(w.id) && world.isPointVisibleTo(pid, w.x, w.y)) {
         this.discoveredPoultry.add(w.id);
       }
     }
@@ -252,28 +233,32 @@ export class AiController {
       }
     }
 
-    // Spot enemy buildings within sight (respects alliances!)
+    // Spot enemy buildings strictly through GameWorld's shared FogOfWar (respects alliances & fogMode!)
     for (const b of world.getBuildings()) {
-      if (!world.areEnemies(this.playerId, b.playerId) || b.hp <= 0) continue;
-      const c = getBuildingCenter(b);
-      if (isVisible(c.x, c.y)) {
+      if (!world.areEnemies(pid, b.playerId) || b.hp <= 0) continue;
+      if (world.isBuildingVisibleTo(pid, b)) {
+        const c = getBuildingCenter(b);
         this.spottedEnemyBuildings.set(b.id, { id: b.id, type: b.type, pos: c });
       }
     }
-    // Prune spotted buildings that have been destroyed (or whose faction was eliminated)
+    // Prune spotted buildings that have been destroyed (when we have live vision or faction collapsed)
     for (const [id, info] of Array.from(this.spottedEnemyBuildings.entries())) {
       const existing = world.getBuilding(id);
-      if (!existing && (isVisible(info.pos.x, info.pos.y) || world.getBuildings().every((b) => b.id !== id))) {
+      if (
+        !existing &&
+        (world.isPointVisibleTo(pid, info.pos.x, info.pos.y) ||
+          world.getBuildings().every((b) => b.id !== id))
+      ) {
         this.spottedEnemyBuildings.delete(id);
       }
     }
 
-    // Spot enemy units within sight
+    // Spot enemy units strictly within live Fog vision
     let closestEnemyUnit: { readonly x: number; readonly y: number } | null = null;
     let bestDistSq = Infinity;
     for (const u of world.getUnits()) {
-      if (!world.areEnemies(this.playerId, u.playerId) || u.hp <= 0) continue;
-      if (isVisible(u.x, u.y)) {
+      if (!world.areEnemies(pid, u.playerId) || u.hp <= 0) continue;
+      if (world.isPointVisibleTo(pid, u.x, u.y)) {
         const dSq =
           (u.x - this.baseAnchor!.x) ** 2 + (u.y - this.baseAnchor!.y) ** 2;
         if (dSq < bestDistSq) {
@@ -286,7 +271,7 @@ export class AiController {
       this.lastSpottedEnemyUnitPos = closestEnemyUnit;
     } else if (
       this.lastSpottedEnemyUnitPos &&
-      isVisible(this.lastSpottedEnemyUnitPos.x, this.lastSpottedEnemyUnitPos.y)
+      world.isPointVisibleTo(pid, this.lastSpottedEnemyUnitPos.x, this.lastSpottedEnemyUnitPos.y)
     ) {
       this.lastSpottedEnemyUnitPos = null;
     }

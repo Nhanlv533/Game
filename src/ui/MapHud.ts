@@ -25,6 +25,8 @@ export interface MapHudCallbacks {
   readonly onSpeedUp: () => void;
   readonly onSpeedDown: () => void;
   readonly onSpeedCycle: () => void;
+  readonly onCycleIdleVillager: (selectAll: boolean) => void;
+  readonly onTogglePause: () => void;
   readonly onSurrender: () => void;
   readonly onPlayAgain: () => void;
 }
@@ -53,6 +55,8 @@ export class MapHud {
   };
   private playerAge: 1 | 2 = 1;
   private gameTimeSeconds = 0;
+  private idleVillagerCount: number = RESOURCE_GATHER_CONFIG.standardStartingVillagers;
+  private userPaused = false;
   private selectedUnits: readonly Unit[] = [];
   private selectedBuilding: Building | null = null;
   private selectedBuildingIsAlly = false;
@@ -75,6 +79,7 @@ export class MapHud {
     resourceType: null,
     resourceSourceKind: null,
     buildingType: null,
+    unexplored: false,
     pointerInsideCanvas: false,
   };
   private zoom = 1;
@@ -94,8 +99,13 @@ export class MapHud {
   private readonly popLabelEl: HTMLElement | null;
   private readonly popValueEl: HTMLElement | null;
   private readonly agePillEl: HTMLElement | null;
+  private readonly idleVillagerButton: HTMLButtonElement | null;
+  private readonly timerPanelEl: HTMLElement | null;
   private readonly timerValueEl: HTMLElement | null;
   private readonly timerSpeedEl: HTMLElement | null;
+  private readonly timerPausedEl: HTMLElement | null;
+  private readonly pauseToggleButton: HTMLButtonElement | null;
+  private readonly pauseBannerEl: HTMLElement | null;
 
   private readonly unitsLabelEl: HTMLElement | null;
   private readonly unitsValueEl: HTMLElement | null;
@@ -139,8 +149,13 @@ export class MapHud {
     this.popLabelEl = document.getElementById('res-pop-label');
     this.popValueEl = document.getElementById('res-pop-value');
     this.agePillEl = document.getElementById('res-age-pill');
+    this.idleVillagerButton = document.getElementById('idle-villager-btn') as HTMLButtonElement | null;
+    this.timerPanelEl = document.getElementById('hud-timer-panel');
     this.timerValueEl = document.getElementById('hud-timer-value');
     this.timerSpeedEl = document.getElementById('hud-timer-speed');
+    this.timerPausedEl = document.getElementById('hud-timer-paused');
+    this.pauseToggleButton = document.getElementById('pause-toggle-btn') as HTMLButtonElement | null;
+    this.pauseBannerEl = document.getElementById('pause-banner');
 
     this.unitsLabelEl = document.getElementById('hud-units-label');
     this.unitsValueEl = document.getElementById('hud-units-value');
@@ -183,6 +198,10 @@ export class MapHud {
     this.speedUpButton?.addEventListener('click', callbacks.onSpeedUp);
     this.speedDownButton?.addEventListener('click', callbacks.onSpeedDown);
     this.speedCycleButton?.addEventListener('click', callbacks.onSpeedCycle);
+    this.idleVillagerButton?.addEventListener('click', (e) => {
+      callbacks.onCycleIdleVillager(e.shiftKey);
+    });
+    this.pauseToggleButton?.addEventListener('click', callbacks.onTogglePause);
     this.playAgainButton?.addEventListener('click', callbacks.onPlayAgain);
     this.backToMenuButton?.addEventListener('click', callbacks.onOpenMenu);
 
@@ -214,6 +233,16 @@ export class MapHud {
   setGameTime(seconds: number): void {
     this.gameTimeSeconds = seconds;
     this.renderTimer();
+  }
+
+  setIdleVillagerCount(count: number): void {
+    this.idleVillagerCount = count;
+    this.renderIdleVillagers();
+  }
+
+  setUserPaused(paused: boolean): void {
+    this.userPaused = paused;
+    this.renderPauseState();
   }
 
   setSelectedUnits(units: readonly Unit[]): void {
@@ -332,7 +361,9 @@ export class MapHud {
     this.renderResources();
     this.renderPopulation();
     this.renderAge();
+    this.renderIdleVillagers();
     this.renderTimer();
+    this.renderPauseState();
     this.renderSelectionSummary();
     this.renderHover();
     this.renderCamera();
@@ -345,6 +376,36 @@ export class MapHud {
   private renderTimer(): void {
     if (this.timerValueEl) {
       this.timerValueEl.textContent = formatMatchTime(this.gameTimeSeconds);
+    }
+  }
+
+  private renderIdleVillagers(): void {
+    if (!this.idleVillagerButton) return;
+    this.idleVillagerButton.textContent = t('idleVillagersLabel', this.locale, {
+      count: this.idleVillagerCount,
+    });
+    this.idleVillagerButton.title = t('idleVillagersTitle', this.locale);
+    this.idleVillagerButton.dataset.hasIdle = String(this.idleVillagerCount > 0);
+  }
+
+  private renderPauseState(): void {
+    if (this.timerPanelEl) {
+      this.timerPanelEl.dataset.paused = String(this.userPaused);
+    }
+    if (this.timerPausedEl) {
+      this.timerPausedEl.dataset.visible = String(this.userPaused);
+      this.timerPausedEl.textContent = t('pausedLabel', this.locale);
+    }
+    if (this.pauseToggleButton) {
+      this.pauseToggleButton.dataset.paused = String(this.userPaused);
+      this.pauseToggleButton.textContent = this.userPaused ? '▶' : '⏸';
+      this.pauseToggleButton.title = t('pauseBtnTitle', this.locale);
+    }
+    if (this.pauseBannerEl) {
+      this.pauseBannerEl.dataset.visible = String(this.userPaused);
+      if (this.userPaused) {
+        this.pauseBannerEl.textContent = t('pauseBanner', this.locale);
+      }
     }
   }
 
@@ -466,7 +527,15 @@ export class MapHud {
       this.hoverValueEl.textContent = '—';
       return;
     }
-    if (!this.hoverInfo.tile || !this.hoverInfo.terrain) {
+    if (!this.hoverInfo.tile) {
+      this.hoverValueEl.textContent = t('outOfBoundsLabel', this.locale);
+      return;
+    }
+    if (this.hoverInfo.unexplored) {
+      this.hoverValueEl.textContent = `(${this.hoverInfo.tile.tx}, ${this.hoverInfo.tile.ty}) • ${t('unexploredLabel', this.locale)}`;
+      return;
+    }
+    if (!this.hoverInfo.terrain) {
       this.hoverValueEl.textContent = t('outOfBoundsLabel', this.locale);
       return;
     }

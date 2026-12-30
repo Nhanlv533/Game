@@ -8,6 +8,8 @@ export interface Projectile {
   /** Attacker unit type for x1.5 counter math, or null when fired by a Tower. */
   readonly attackerUnitType: UnitType | null;
   readonly baseDamage: number;
+  readonly originX: number;
+  readonly originY: number;
   x: number;
   y: number;
   readonly vx: number;
@@ -42,6 +44,8 @@ export function createProjectile(
     playerId,
     attackerUnitType,
     baseDamage,
+    originX: startX,
+    originY: startY,
     x: startX,
     y: startY,
     vx: ux * speed,

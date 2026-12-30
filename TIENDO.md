@@ -10,8 +10,8 @@
 | 4 | Hoàn thành | Đặt móng, xây dựng/sửa chữa, trần dân số (50), hàng đợi sinh quân (10/nhà, hoàn 95%), điểm tập kết, soi trữ lượng mỏ |
 | 5 | Hoàn thành | Chiến đấu, khắc chế ×1.5, tên vật lý né được, tự động đánh/Attack-Move (A), Tháp canh, soi địch, Thắng/Thua & Đầu hàng |
 | 6 | Hoàn thành | AI không gian lận tự trinh sát đánh sau phút 5, Lên Đời 2 (core & UI), hệ sinh thái (thêm quả, Cá ven bờ, Gà/Vịt, Sư tử) |
-| 7 | Tiếp theo | Sương mù 3 trạng thái, minimap, phím tắt bổ sung (chọn dân rảnh `.`, tạm dừng `P`) |
-| 8 | Chưa làm | Sprite gốc, âm thanh Web Audio, menu, cân bằng, deploy |
+| 7 | Hoàn thành *(chưa tự chụp trình duyệt)* | Sương mù 3 trạng thái (3 chế độ Menu), Minimap hình thoi góc dưới-phải, phím `.` chọn dân rảnh, tạm dừng chặt `P` (75/75 test pass; bước browser subagent bị chặn do hết quota `flash`) |
+| 8 | Tiếp theo | Sprite gốc, âm thanh Web Audio, cân bằng, tối ưu 200 quân ≥ 50 FPS, deploy |
 
 ## Nhật ký chi tiết
 
@@ -125,5 +125,31 @@
     - Kiểm tra: `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (15 file, **67/67 test pass**, gồm `tests/ui/timer.test.ts`), `npm run build` (pass), và chơi thử trình duyệt (`0` lỗi console, tua `4×` tăng `00:02 → 00:10`, mở Menu đứng im `02:12`, chụp ảnh nghiệm thu sạch không đè UI).
   - *(Ghi chú minh bạch: chế độ theo dõi khi đồng minh gánh thắng 2v2, đồng minh không bắn nhau và so sánh nhịp AI `Dễ / Thường / Khó` không gian lận chạy dài được kiểm chứng qua unit test tự động ở `tests/core/match_setup.test.ts`; chuyển định dạng `HH:MM:SS` từ phút 60 trở lên được kiểm chứng ở `tests/ui/timer.test.ts`.)*
 - **Việc tiếp theo:** Giai đoạn 7 — Sương mù 3 trạng thái (Chưa khám phá → Đã khám phá → Đang thấy), Minimap tương tác (bấm/kéo nhảy camera, chuột phải điều quân), phím tắt chọn dân rảnh (`.`) và tạm dừng (`P`).
+
+### Giai đoạn 7 — Hoàn thành code & unit test (chưa tự test trình duyệt do hết quota `flash`) (2026-12-30)
+- **Đã xong:**
+  - **Cấu hình tầm nhìn & Sương mù (`src/data/vision.ts`, `src/data/match.ts`, `src/data/i18n/index.ts`):**
+    - Tầm nhìn cho toàn bộ đơn vị (`Dân 6`, `Bộ binh 7`, `Cung thủ 8`, `Kỵ binh 9`) và công trình (`Nhà chính 10`, `Tháp canh 9`, công trình thường `6`, móng dở `4`), chu kỳ cập nhật sương mù `5 Hz` (`updateIntervalTicks = 4`), lộ kẻ tấn công ngoài tầm nhìn `2.0s` (bán kính `2.5` ô), chấm đỏ báo bị đánh `4.5s` (gộp bán kính `7` ô).
+    - Thêm 3 chế độ Sương mù vào `MatchConfig` và màn hình Menu (`src/ui/MainMenu.ts`): `Sương mù chuẩn` *(mặc định)*, `Đã khám phá` (thấy địa hình & mỏ, vẫn giấu quân/nhà địch), `Mở toàn bản đồ` (công bằng cho cả người chơi lẫn AI).
+  - **Lõi Sương mù 3 trạng thái (`src/core/fog.ts`, `src/core/projectile.ts`, `src/core/world.ts`, `src/ai/AiController.ts`):**
+    - 3 trạng thái ô: `FOG_UNEXPLORED` (tối đen) → `FOG_EXPLORED` (xám mờ, nhớ địa hình, mỏ tài nguyên và bóng nhà địch lần cuối thấy, chỉ xoá bóng khi trinh sát lại) → `FOG_VISIBLE` (thấy trực tiếp).
+    - Chia sẻ tầm nhìn đồng minh (`2v2` & chế độ theo dõi), tự mở toàn bản đồ khi trận kết thúc, tự lộ kẻ bắn lén ngoài tầm nhìn `2s` kèm phát cảnh báo giao tranh khi đơn vị/công trình bị đánh.
+    - `AiController` đọc trực tiếp từ hệ thống `FogOfWarSystem` chung của `GameWorld`, không gian lận tầm nhìn.
+    - Hàm `world.getIdleVillagers(playerId)` liệt kê dân rảnh theo thứ tự ID tăng dần.
+  - **Render Sương mù & chống lộ thông tin (`src/render/FogRenderer.ts`, `src/render/WorldEntityRenderer.ts`, `src/render/MapScene.ts`):**
+    - `FogRenderer` (depth `22`, viewport culling theo 4 góc màn hình) phủ sương mù lên địa hình/mỏ/bóng nhà mà không vẽ thừa ngoài khung hình; `WorldEntityRenderer` vẽ bóng mờ nhà địch (`drawGhostBuilding`) không kèm thanh máu ở vùng đã khám phá.
+    - Chặn lộ thông tin triệt để trong `MapScene`: ẩn quân/nhà/động vật/mũi tên địch ngoài tầm nhìn khỏi cả render lẫn chọn/soi; rê chuột vào ô chưa khám phá chỉ hiện `(tx, ty) • Chưa khám phá`; tự bỏ soi nếu quân/nhà địch đi khuất vào sương mù; chuột phải vào vùng chưa khám phá không tự bám vào nhà/mỏ ẩn.
+  - **Minimap hình thoi góc dưới-phải (`src/ui/Minimap.ts`, `index.html`, `src/style.css`, `src/main.ts`):**
+    - Canvas `224×126` góc dưới-phải vẽ sương mù 3 trạng thái, mỏ tài nguyên đã khám phá, bóng nhà & công trình, quân đang thấy theo màu cờ, vòng đỏ nhấp nháy báo bị đánh và khung camera trắng.
+    - Bấm/kéo chuột trái trên Minimap để nhảy/kéo camera tức thì; chuột phải để ra lệnh di chuyển / `Attack-Move` / đặt điểm tập kết. Đẩy `#command-panel` sang bên trái Minimap (`right: 250px; width: 312px`) tránh chồng lên `#hud-bottom`.
+  - **Phím tắt dân rảnh (`.`) & Tạm dừng chặt (`P`) (`src/input/SelectionController.ts`, `src/ui/MapHud.ts`, `src/render/MapScene.ts`):**
+    - Nhấn `.` hoặc bấm nút **`Rảnh: N (.)`** (trên thanh tài nguyên trái, nổi vàng khi `N > 0`) để xoay vòng từng dân rảnh và nhảy camera tới; nhấn `Shift+.` chọn toàn bộ dân rảnh.
+    - Nhấn `P` hoặc nút **`⏸/▶`** trên đồng hồ giữa màn hình để đóng băng mô phỏng & đồng hồ, hiện nhãn `TẠM DỪNG` + banner `#pause-banner`, vẫn cho kéo/zoom camera tự do nhưng khoá toàn bộ thao tác chọn/xây/ra lệnh cho đến khi bấm `P` tiếp tục; không đụng độ khi mở Menu.
+  - **Tự kiểm tra tự động:**
+    - `npm run lint` (0 lỗi), `npm run typecheck` (0 lỗi), `npm test` (16 file, **75/75 test pass**, gồm 8 test mới trong `tests/core/fog.test.ts`), `npm run build` (pass).
+- **Chưa kiểm tra / Ghi chú minh bạch:**
+  - Bước **tự mở trình duyệt chơi thử & chụp ảnh nghiệm thu** chưa chạy được do browser subagent (model `flash`) gặp lỗi hết quota (`Individual quota reached`). Toàn bộ logic Sương mù, chia sẻ tầm nhìn, bóng nhà địch, lộ kẻ bắn lén + cảnh báo giao tranh, mở bản đồ khi hết trận và danh sách dân rảnh đã được kiểm chứng qua unit test tự động ở `tests/core/fog.test.ts`; bố cục UI thực tế (Minimap, `#command-panel`, `#hud-top` 1 hàng, banner `P`) cần kiểm tra trực tiếp trên trình duyệt.
+- **Việc tiếp theo:** Kiểm tra trực tiếp GĐ 7 trên trình duyệt (nếu phát hiện lỗi UI/sương mù thì sửa ngay), sau đó sang **Giai đoạn 8** (Sprite gốc, âm thanh Web Audio, cân bằng, tối ưu 200 đơn vị ≥ 50 FPS, deploy).
+
 
 

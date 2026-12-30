@@ -7,6 +7,13 @@ export {
 } from './building';
 export type { Building, RallyPoint } from './building';
 export { FixedClock } from './clock';
+export {
+  FOG_EXPLORED,
+  FOG_UNEXPLORED,
+  FOG_VISIBLE,
+  FogOfWarSystem,
+} from './fog';
+export type { CombatAlertPing, FogBuildingGhost, FogState } from './fog';
 export { computeFormationTargets } from './formation';
 export { computeDefaultSpawns, GameMap, generateMap } from './map';
 export type { MapGenOptions, TerrainType } from './map';

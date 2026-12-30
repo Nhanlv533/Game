@@ -31,6 +31,7 @@ export interface SelectionControllerCallbacks {
   readonly getCameraView: () => CameraView;
   readonly isCameraPanning: () => boolean;
   readonly isSpaceHeld: () => boolean;
+  readonly isInteractionLocked?: () => boolean;
   readonly getUnits: () => readonly Unit[];
   readonly getWildlife: () => readonly Wildlife[];
   readonly getBuildingAtTile: (tx: number, ty: number) => Building | undefined;
@@ -72,6 +73,8 @@ export interface SelectionControllerCallbacks {
   ) => void;
   readonly onIssueStop: (unitIds: readonly number[]) => void;
   readonly onCommandHotkey: (code: string) => void;
+  readonly onTogglePause?: () => void;
+  readonly onSelectIdleVillager?: (selectAll: boolean) => void;
 }
 
 function parseControlGroupDigit(code: string): number | null {
@@ -321,6 +324,32 @@ export class SelectionController {
     }
   }
 
+  selectUnitsByIds(ids: readonly number[]): void {
+    this.cancelBuildPlacement();
+    this.cancelAttackMoveMode();
+    if (this.selectedBuildingId !== null) {
+      this.selectedBuildingId = null;
+      this.callbacks.onSelectedBuildingChange(null);
+    }
+    if (this.selectedResourceId !== null) {
+      this.selectedResourceId = null;
+      this.callbacks.onSelectedResourceChange(null);
+    }
+    if (this.inspectedEnemyUnitId !== null) {
+      this.inspectedEnemyUnitId = null;
+      this.callbacks.onInspectedEnemyUnitChange(null);
+    }
+    if (this.inspectedWildlifeId !== null) {
+      this.inspectedWildlifeId = null;
+      this.callbacks.onInspectedWildlifeChange(null);
+    }
+    this.selectedIds.clear();
+    for (const id of ids) {
+      this.selectedIds.add(id);
+    }
+    this.emitSelection();
+  }
+
   clearSelection(): void {
     this.cancelBuildPlacement();
     this.cancelAttackMoveMode();
@@ -401,6 +430,10 @@ export class SelectionController {
   }
 
   private readonly onCanvasPointerDown = (event: PointerEvent): void => {
+    if (this.callbacks.isInteractionLocked?.()) {
+      return;
+    }
+
     const pt = this.getCanvasPoint(event.clientX, event.clientY);
 
     // Right-click: cancel active modes OR issue contextual unit/building order
@@ -556,6 +589,17 @@ export class SelectionController {
       return;
     }
 
+    // Strict RTS Pause toggle (P) works even while paused so player can resume
+    if (event.code === 'KeyP' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      this.callbacks.onTogglePause?.();
+      return;
+    }
+
+    if (this.callbacks.isInteractionLocked?.()) {
+      return;
+    }
+
     // Control groups via physical key code Digit1..Digit9
     const groupDigit = parseControlGroupDigit(event.code);
     if (groupDigit !== null) {
@@ -576,6 +620,13 @@ export class SelectionController {
 
     // Do not trigger plain game hotkeys when browser modifiers are held
     if (event.ctrlKey || event.metaKey || event.altKey) {
+      return;
+    }
+
+    // Idle villager cycle (.) or select all idle villagers (Shift+.)
+    if (event.code === 'Period') {
+      event.preventDefault();
+      this.callbacks.onSelectIdleVillager?.(event.shiftKey);
       return;
     }
 

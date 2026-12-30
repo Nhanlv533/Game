@@ -1,5 +1,7 @@
 import type { AiDifficulty } from './ai';
+import type { FogMode } from './vision';
 
+export type { FogMode };
 export type PlayerId = 0 | 1 | 2 | 3;
 
 export type MapSizeId = 'small' | 'medium' | 'large' | 'huge';
@@ -162,6 +164,7 @@ export interface MatchConfig {
   readonly mapSize: MapSizeId;
   readonly seed: number;
   readonly globalDifficulty: AiDifficulty;
+  readonly fogMode: FogMode;
   readonly players: readonly PlayerSlotConfig[];
 }
 
@@ -192,7 +195,8 @@ export function createPresetMatchConfig(
   preset: MatchPresetId,
   difficulty: AiDifficulty = 'normal',
   mapSize: MapSizeId = 'medium',
-  seed: number = 20260101
+  seed: number = 20260101,
+  fogMode: FogMode = 'standard'
 ): MatchConfig {
   switch (preset) {
     case '1v1':
@@ -200,6 +204,7 @@ export function createPresetMatchConfig(
         mapSize,
         seed,
         globalDifficulty: difficulty,
+        fogMode,
         players: [
           { playerId: 0, isHuman: true, team: 1, colorId: 'blue', difficulty },
           { playerId: 1, isHuman: false, team: 2, colorId: 'red', difficulty },
@@ -210,6 +215,7 @@ export function createPresetMatchConfig(
         mapSize,
         seed,
         globalDifficulty: difficulty,
+        fogMode,
         players: [
           { playerId: 0, isHuman: true, team: 1, colorId: 'blue', difficulty },
           { playerId: 1, isHuman: false, team: 1, colorId: 'teal', difficulty },
@@ -222,6 +228,7 @@ export function createPresetMatchConfig(
         mapSize,
         seed,
         globalDifficulty: difficulty,
+        fogMode,
         players: [
           { playerId: 0, isHuman: true, team: 1, colorId: 'blue', difficulty },
           { playerId: 1, isHuman: false, team: 2, colorId: 'red', difficulty },
@@ -234,6 +241,7 @@ export function createPresetMatchConfig(
         mapSize,
         seed,
         globalDifficulty: difficulty,
+        fogMode,
         players: [
           { playerId: 0, isHuman: true, team: 'ffa', colorId: 'blue', difficulty },
           { playerId: 1, isHuman: false, team: 'ffa', colorId: 'red', difficulty },
@@ -245,5 +253,5 @@ export function createPresetMatchConfig(
 }
 
 export function createDefaultMatchConfig(seed: number = 20260101): MatchConfig {
-  return createPresetMatchConfig('1v1', 'normal', 'medium', seed);
+  return createPresetMatchConfig('1v1', 'normal', 'medium', seed, 'standard');
 }
